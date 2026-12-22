@@ -288,3 +288,40 @@ def test_a_line_separator_inside_the_init_line_does_not_split_the_stream(separat
     init = json.dumps({"type": "system", "subtype": "init", "cwd": f"a{separator}b"}, ensure_ascii=False)
     text = init + "\n" + stream(report([limit("weekly_all", 10)]))
     assert usage.parse_stream(text)["report"]["rate_limits"]["limits"][0]["percent"] == 10
+
+
+# ------------------------------------------------------------- reset times Python 3.10 cannot read as they come
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "2030-01-18T14:00:00Z",
+        "2030-01-18T14:00:00.1Z",
+        "2030-01-18T14:00:00.1234567+00:00",
+        "2030-01-18T15:00:00+0100",
+        "2030-01-18T15:00:00+01",
+        "2030-01-18 14:00:00,5z",
+        "2030-01-18T14:00Z",
+    ],
+)
+def test_reset_times_are_rewritten_in_the_form_every_python_reads(text):
+    # Python 3.10's fromisoformat() reads neither 1 or 7 fraction digits, nor "Z", nor an offset without a colon.
+    assert usage.epoch(text) == RESET
+
+
+@pytest.mark.parametrize("text", ["2030-01-18", "2030-01-18T14:00:00", "２０３０-01-18T14:00:00Z", "2030-13-18T14:00Z"])
+def test_a_reset_time_that_is_no_iso_time_with_a_zone_is_refused(text):
+    with pytest.raises(usage.ShapeError):
+        usage.epoch(text)
+
+
+def test_a_row_out_of_range_is_shown_unknown_with_its_reason_and_the_others_kept():
+    found = usage.record_from_report(
+        report([limit("session", 5), limit("weekly_all", 1e308), limit("weekly_scoped", 3, scope=model_scope("M"))]),
+        NOW,
+    )
+    assert found["five_hour"]["used_percentage"] == 5.0
+    assert found["seven_day"] == {"used_percentage": None, "resets_at": None}
+    assert found["rejected"] == ["weekly_all: percent out of range"]
+    assert any("shown as unknown: weekly_all: percent out of range" in line for line in usage.describe(found, NOW, "x"))

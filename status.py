@@ -56,11 +56,29 @@ def rows_of(record):
     return found
 
 
+# Characters that mean something inside a markdown line, escaped in any name from the server or a cache. A name
+# never starts a line, so the line-start marks (#, -, +, digits and a dot) need no escape. An underscore inside a
+# word (monthly_all) emphasises nothing, so it stays as it is.
+MARKDOWN = "\\`*[]<>|~"
+
+
+def escape(value):
+    """A name on one line, with its markdown characters escaped, so that it shows as itself."""
+    import usage
+
+    text = usage.clean(value)
+    found = []
+    for index, char in enumerate(text):
+        inside_word = 0 < index < len(text) - 1 and text[index - 1].isalnum() and text[index + 1].isalnum()
+        found.append(f"\\{char}" if char in MARKDOWN or (char == "_" and not inside_word) else char)
+    return "".join(found)
+
+
 def label_of(row, text):
     if row.get("kind") == "session":
         return text["session"]
     if row.get("kind") == "weekly_scoped":
-        return f"{text['week']} ({row.get('name')})"
+        return f"{text['week']} ({escape(row.get('name'))})"
     return text["week"]
 
 
@@ -84,7 +102,10 @@ def markdown_report(record, note, now, env):
         lines += [note, ""]
     ignored = (record or {}).get("ignored_kinds")
     if isinstance(ignored, list) and ignored:
-        lines += [f"limit kinds this version does not know, left out: {', '.join(map(str, ignored))}", ""]
+        lines += [f"limit kinds this version does not know, left out: {', '.join(map(escape, ignored))}", ""]
+    rejected = (record or {}).get("rejected")
+    if isinstance(rejected, list) and rejected:
+        lines += [f"shown as unknown: {'; '.join(map(escape, rejected))}", ""]
     rows = rows_of(record)
     if not rows:
         lines += [f"**{text['week']}{colon}** {text['unknown']}", ""]

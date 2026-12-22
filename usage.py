@@ -13,9 +13,11 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sys
 import tempfile
-from datetime import datetime
+import unicodedata
+from datetime import datetime, timezone
 from pathlib import Path
 
 # Self-contained: the only import outside the standard library is this folder's own platform_dirs.py.
@@ -33,6 +35,12 @@ DEFAULTS = {"MOONIE_USAGE_CACHE": 60.0}
 TIMEOUT_S = 60
 # A display name longer than this is not one.
 MAX_NAME_LENGTH = 64
+# A percent above this, or a reset time further ahead than this, is not a reading but a fault (a unit mix-up, a
+# corrupted cache): the row is shown as unknown, with the reason, and the other rows stay.
+# The reset-time bound is the last day every OS can show in local time (Windows stops at the year 3000); a reset time
+# in milliseconds lies far past it.
+MAX_PERCENT = 10_000.0
+MAX_RESET_EPOCH = int(datetime(3000, 12, 30, tzinfo=timezone.utc).timestamp())
 # Digits after the decimal point of a currency's minor unit: the report gives amounts in minor units (cents for USD).
 # A currency missing here shows its amounts as unknown rather than as a guess.
 MINOR_DIGITS = {
@@ -73,7 +81,10 @@ def usage_file(env: dict[str, str]) -> Path:
 def parse_stream(text: str) -> dict:
     """{"report": usage_report, "cost": total_cost_usd or None} of the CLI's stream-json output, or RuntimeError."""
     report, cost, found = None, None, False
-    for number, line in enumerate(text.splitlines(), 1):
+    # One JSON object per "\n": str.splitlines() would also break inside a string holding a raw U+2028, U+2029 or
+    # U+0085, which JSON allows unescaped.
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.removesuffix("\r")
         if not line.strip():
             continue
         try:
@@ -83,6 +94,8 @@ def parse_stream(text: str) -> dict:
         if not isinstance(message, dict):
             raise ShapeError(f"line {number} of the /usage stream is not an object")
         if message.get("type") == "assistant" and message.get("usage_report") is not None:
+            if found:
+                raise ShapeError("the /usage stream carries two usage reports")
             report, found = message["usage_report"], True
         elif message.get("type") == "result":
             if message.get("is_error") is True:
@@ -97,25 +110,61 @@ def parse_stream(text: str) -> dict:
 # ---------------------------------------------------------------------- the report
 
 
+# An ISO 8601 date and time, split so that it can be rewritten in the one form Python 3.10's fromisoformat() reads:
+# fractional seconds in 6 digits, the offset as +HH:MM.
+ISO_TIME = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:[.,]([0-9]+))?"
+    r"([Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?\Z"
+)
+
+
 def epoch(value: object) -> int | None:
     """An ISO 8601 time as Unix seconds; None for null; ShapeError for anything else."""
     if value is None:
         return None
     if not isinstance(value, str):
         raise ShapeError("a resets_at is not a time")
+    match = ISO_TIME.match(value)
+    if match is None:
+        raise ShapeError(f"a resets_at is not an ISO 8601 time: {value[:40]}")
+    day, time_of_day, fraction, offset = match.groups()
+    if offset is None:
+        raise ShapeError(f"a resets_at has no time zone: {value[:40]}")
+    if offset in ("Z", "z"):
+        offset = "+00:00"
+    else:
+        digits = offset[1:].replace(":", "")
+        offset = f"{offset[0]}{digits[:2]}:{digits[2:] or '00'}"
+    text = f"{day}T{time_of_day}" + (f".{(fraction + '000000')[:6]}" if fraction else "") + offset
     try:
-        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        stamp = datetime.fromisoformat(text)
     except ValueError as error:
         raise ShapeError(f"a resets_at is not an ISO 8601 time: {value[:40]}") from error
-    if stamp.tzinfo is None:
-        raise ShapeError(f"a resets_at has no time zone: {value[:40]}")
     return int(stamp.timestamp())
 
 
 def percent_of(value: object) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
         raise ShapeError("a percent is not a number from 0 up")
-    return float(value)
+    # + 0.0 turns -0.0 into 0.0, which no view then prints as "-0%".
+    return float(value) + 0.0
+
+
+def implausible(window: dict, now: float) -> str | None:
+    """Why a well-formed window cannot be a reading (a percent or a reset time far out of range), or None."""
+    if window["used_percentage"] > MAX_PERCENT:
+        return "percent out of range"
+    resets = window["resets_at"]
+    if resets is not None and resets > MAX_RESET_EPOCH:
+        return "reset time out of range"
+    return None
+
+
+def clean(text: object) -> str:
+    """A name from the server or a cache on one line: control, format and line-separator characters become spaces,
+    and runs of spaces one."""
+    kept = "".join(" " if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") else char for char in str(text))
+    return " ".join(kept.split())
 
 
 def scope_name(scope: object) -> tuple[str, str]:
@@ -124,8 +173,9 @@ def scope_name(scope: object) -> tuple[str, str]:
         for kind in SCOPES:
             named = scope.get(kind)
             name = named.get("display_name") if isinstance(named, dict) else None
-            if isinstance(name, str) and 0 < len(name.strip()) <= MAX_NAME_LENGTH:
-                return kind, name.strip()
+            name = clean(name) if isinstance(name, str) else ""
+            if 0 < len(name) <= MAX_NAME_LENGTH:
+                return kind, name
     raise ShapeError("a weekly_scoped row names no model or surface")
 
 
@@ -157,7 +207,8 @@ def record_from_report(report: object, now: float) -> dict:
     rows: every known row, in the server's order (which the documentation says to keep);
     five_hour, seven_day: the two plan-wide windows, for the plain view and the status line;
     no_five_hour: the plan has a weekly row and no session row at all;
-    ignored_kinds: kinds this version does not know and cannot label, so it leaves them out.
+    ignored_kinds: kinds this version does not know and cannot label, so it leaves them out;
+    rejected: rows shown as unknown, each with the reason (a percent or a reset time far out of range).
     """
     if not isinstance(report, dict) or "rate_limits" not in report:
         raise ShapeError("the usage report has no rate_limits")
@@ -171,19 +222,28 @@ def record_from_report(report: object, now: float) -> dict:
         raise RuntimeError("Claude Code had no usage rows to report (limits is null)")
     if not isinstance(limits, list):
         raise ShapeError("rate_limits.limits is not a list")
-    record: dict = {**dict.fromkeys(WINDOWS), "rows": [], "ignored_kinds": []}
+    record: dict = {**dict.fromkeys(WINDOWS), "rows": [], "ignored_kinds": [], "rejected": []}
     for row in limits:
         if not isinstance(row, dict) or not isinstance(row.get("kind"), str):
             raise ShapeError("a usage row is not the documented shape")
         kind = row["kind"]
         if kind not in KINDS and kind != SCOPED:
-            if kind[:MAX_NAME_LENGTH] not in record["ignored_kinds"]:
-                record["ignored_kinds"].append(kind[:MAX_NAME_LENGTH])
+            name = clean(kind)[:MAX_NAME_LENGTH]
+            if name not in record["ignored_kinds"]:
+                record["ignored_kinds"].append(name)
             continue
         window = {"used_percentage": percent_of(row.get("percent")), "resets_at": epoch(row.get("resets_at"))}
+        label = kind
+        scope = scope_name(row.get("scope")) if kind == SCOPED else None
+        if scope is not None:
+            label = f"{kind} ({scope[1]})"
+        reason = implausible(window, now)
+        if reason is not None:
+            record["rejected"].append(f"{label}: {reason}")
+            window = {"used_percentage": None, "resets_at": None}
         entry = {"kind": kind, **window}
-        if kind == SCOPED:
-            entry["scope"], entry["name"] = scope_name(row.get("scope"))
+        if scope is not None:
+            entry["scope"], entry["name"] = scope
         else:
             if record[KINDS[kind]] is not None:
                 raise ShapeError(f"the report has two {kind} rows")
@@ -252,18 +312,21 @@ def reading(env: dict[str, str], now: float, fetch) -> tuple[dict | None, str]:
 
 
 def live(value: object, now: float) -> dict | None:
-    """A window still running: a percent, and a reset time in the future or none given."""
+    """A window still running: a percent in range, and a reset time in the future (up to MAX_RESET_EPOCH) or none
+    given. Checked again here because a cache file may hold anything (NaN, Infinity, a reset time in milliseconds)."""
     if not isinstance(value, dict):
         return None
     percent = value.get("used_percentage")
-    if isinstance(percent, bool) or not isinstance(percent, int | float):
+    if isinstance(percent, bool) or not isinstance(percent, int | float) or not math.isfinite(percent):
+        return None
+    if not 0 <= percent <= MAX_PERCENT:
         return None
     resets = value.get("resets_at")
-    if resets is None:
-        return value
-    if isinstance(resets, bool) or not isinstance(resets, int):
+    if resets is not None and (isinstance(resets, bool) or not isinstance(resets, int)):
         return None
-    return value if resets > now else None
+    if resets is not None and not now < resets <= MAX_RESET_EPOCH:
+        return None
+    return {**value, "used_percentage": float(percent) + 0.0}
 
 
 def live_window(record: dict, name: str, now: float) -> dict | None:
@@ -304,6 +367,14 @@ def window_text(value: dict) -> str:
     return f"{value['used_percentage']:.0f}%, resets {reset} (local time)"
 
 
+def age(record: dict, now: float) -> float:
+    """Seconds since a reading was written; never negative, even for a reading dated in the future."""
+    written = record.get("written_at")
+    if isinstance(written, bool) or not isinstance(written, int | float):
+        return 0.0
+    return max(0.0, now - written)
+
+
 def describe(record: dict | None, now: float, note: str) -> list[str]:
     record = record or {}
     lines = []
@@ -316,14 +387,17 @@ def describe(record: dict | None, now: float, note: str) -> list[str]:
         lines.append(f"{label}: {window_text(value)}")
     for row in scoped_rows(record):
         value = live(row, now)
-        lines.append(f"seven-day ({row.get('name')}): {window_text(value) if value else 'unknown'}")
+        lines.append(f"seven-day ({clean(row.get('name'))}): {window_text(value) if value else 'unknown'}")
     extra = record.get("extra_usage")
     if isinstance(extra, dict):
         lines.append(f"extra usage: {extra_text(extra, 'unknown', 'no cap of its own')}")
     ignored = record.get("ignored_kinds")
     if isinstance(ignored, list) and ignored:
-        lines.append(f"ignored: limit kinds this version does not know ({', '.join(map(str, ignored))})")
+        lines.append(f"ignored: limit kinds this version does not know ({', '.join(map(clean, ignored))})")
+    rejected = record.get("rejected")
+    if isinstance(rejected, list) and rejected:
+        lines.append(f"shown as unknown: {'; '.join(map(clean, rejected))}")
     if record:
         source = SOURCES.get(record.get("source"), SOURCES["cli"])
-        lines.append(f"reading: {note}, {now - record['written_at']:.0f} s old, from {source}")
+        lines.append(f"reading: {note}, {age(record, now):.0f} s old, from {source}")
     return lines

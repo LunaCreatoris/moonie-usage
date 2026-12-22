@@ -100,3 +100,24 @@ no extra usage: the view then shows the two windows only, and says its source is
 in older scoped figures. When a CLI reading fails, the newest good reading of either kind is given. The freshness is
 the time the status line last ran, not the time of the figures, which Claude Code updates with each response.
 Undoing it means deleting `statusline.py` and its test, and the status-line branch of `reader.current`.
+
+## D8. Odd values in a report, the status line or the cache never take a view down (2026-12-22)
+
+- **The stream is split on `"\n"` only** (a trailing `"\r"` dropped): JSON leaves U+2028, U+2029 and U+0085 raw in
+  strings, and `str.splitlines()` broke a line on them. Two `usage_report` lines are a shape error, not a silent
+  choice of one.
+- **Malformed stays strict, implausible is shown as unknown.** A percent that is not a number from 0 up, or a reset
+  time that is not an ISO 8601 time with its zone, still fails the reading. A well-formed row out of range (a percent
+  above `MAX_PERCENT`, 10 000, or a reset time past `MAX_RESET_EPOCH`, 3000-12-30, the last day Windows can show in
+  local time) is kept as unknown, with its reason in `rejected`, which both views print; the other rows stay. The
+  status line does the same, so a reset time sent in milliseconds is named rather than shown, and a reading holding
+  only such windows is still written, so the views say why. `-0.0` is stored and shown as `0`.
+- **The views check the cache again** (`usage.live`): a cached NaN, Infinity, out-of-range percent or reset time
+  shows as unknown rather than raising. A status-line reading whose windows have reset no longer covers the plan.
+- **Names are put on one line and escaped.** A scope's display name and an unknown kind have their control, format
+  and line-separator characters turned to spaces (`usage.clean`), and the markdown view escapes the characters that
+  mean something inside a line (backslash, backtick, `*`, `[`, `]`, `<`, `>`, `|`, `~`, and `_` outside a word).
+- **Reset times are rewritten before parsing** into the one form Python 3.10's `fromisoformat()` reads: fractional
+  seconds in 6 digits, `Z` and `+HHMM` or `+HH` as `+HH:MM`, ASCII digits only.
+
+Undoing it means `splitlines()`, the bare `fromisoformat()`, and the views' former trust in the cache.

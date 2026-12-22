@@ -172,3 +172,10 @@ def test_a_status_line_that_cannot_store_its_reading_still_shows_it(env, monkeyp
 
     monkeypatch.setattr(reader.usage, "write_atomic", full)
     assert feed(env, payload()) == "5h 24% · 7d 41%\n"
+
+
+def test_a_reset_time_in_milliseconds_is_named_rather_than_shown(env):
+    data = {"rate_limits": {"seven_day": {"used_percentage": 20, "resets_at": WEEKLY_RESET * 1000}}}
+    assert feed(env, data) == "usage: unknown (seven_day: reset time out of range)\n"
+    record = reader.usage.read(reader.statusline_path(env))
+    assert record["seven_day"] is None and record["rejected"] == ["seven_day: reset time out of range"]

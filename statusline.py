@@ -36,26 +36,43 @@ def window_of(value):
         return None
     if percent < 0 or resets <= 0:
         return None
-    return {"used_percentage": float(percent), "resets_at": int(resets)}
+    # + 0.0 turns -0.0 into 0.0, which would print as "-0%".
+    return {"used_percentage": float(percent) + 0.0, "resets_at": int(resets)}
 
 
 def record_from_input(data, now):
-    """The status-line reading of Claude Code's status-line input, or None when it carries no window."""
+    """The status-line reading of Claude Code's status-line input, or None when it carries no window.
+
+    A well-formed window far out of range (a reset time in milliseconds, a huge percent) is not kept: it is named in
+    `rejected`, and a reading holding only such windows is still written, so the views say why they show unknown.
+    """
+    # Imported here, past main()'s version check: usage.py needs Python 3.10.
+    import usage
+
     limits = data.get("rate_limits") if isinstance(data, dict) else None
     if not isinstance(limits, dict):
         return None
     record = {"rows": [], "source": "statusline", "written_at": int(now)}
+    rejected = []
     for name, kind, _ in WINDOWS:
         window = window_of(limits.get(name))
+        reason = usage.implausible(window, now) if window is not None else None
+        if reason is not None:
+            rejected.append(f"{name}: {reason}")
+            window = None
         record[name] = window
         if window is not None:
             record["rows"].append({"kind": kind, **window})
-    return record if record["rows"] else None
+    if rejected:
+        record["rejected"] = rejected
+    return record if record["rows"] or rejected else None
 
 
 def line_of(record):
     if record is None:
         return "usage: no rate limits in this session yet"
+    if not record["rows"]:
+        return f"usage: unknown ({'; '.join(record.get('rejected', []))})"
     parts = [
         f"{short} {record[name]['used_percentage']:.0f}%" for name, _, short in WINDOWS if record.get(name) is not None
     ]
@@ -79,7 +96,11 @@ def main(stdin=None, stdout=None, env=None, now=None, version=None):
         if record is not None:
             import reader
 
-            reader.usage.write_atomic(reader.statusline_path(env), record)
+            # A full or read-only state folder must not hide the line: the input already holds it.
+            try:
+                reader.usage.write_atomic(reader.statusline_path(env), record)
+            except OSError:
+                pass
         line = line_of(record)
     except Exception as error:
         line = f"usage: unknown ({error})".replace("\n", " ")
