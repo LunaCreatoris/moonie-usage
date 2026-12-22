@@ -133,28 +133,47 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   while any member lives, so `killpg` can only hit the CLI's own helpers. Not on Windows: once the CLI has exited,
   its process id can be reused at once, and `taskkill /T` would stop an unrelated process; a job object would do it
   safely (ROADMAP). The test of it skips on Windows with that reason.
-- **A stop signal kills the CLI's tree too, then ends the reader as that signal would.** Claude Code's Bash tool
-  (its time limit, the user's Esc), `kill` and a closed terminal send SIGTERM or SIGHUP; Python's default handlers
-  end the reader at once, without the cleanup above, and the CLI, in a session of its own, never gets the signal.
-  While the CLI runs, and only then, `stopped_by_signals()` in `reader.py` (a `StopGuard`) sets a handler for
-  SIGTERM, SIGHUP and, on Windows, SIGBREAK (Ctrl-Break). **The handler never raises** (round 5): a handler that
-  raised could land anywhere, inside `Popen` before the CLI's process was known, inside the cleanup before the kill
-  was sent (a closed terminal sends SIGHUP twice), or inside the restore of the handlers, and each left the CLI
-  running or a traceback in `status.py`. It records the first signal and, once the CLI's process is known, kills its
-  tree itself; killing is idempotent and never raises, and a process already reaped is never killed (its id may be
-  another process's). A signal that came while `Popen` ran is seen right after it returns, and the CLI is killed
-  then; one that came before `Popen` keeps the CLI from starting. The wait ends because the CLI dies. Once the run
-  and its cleanup are over, the handlers there were before are put back (our handler only records, so a signal in
-  that loop cannot interrupt it) and the recorded signal is raised again under them: by default the process ends
-  with that signal's conventional status. A second signal during the cleanup only records again. A signal set to be
-  ignored (`nohup`) is left ignored; a previous handler that goes on makes the reading fail with the signal's name
-  (a RuntimeError, which `status.py` prints as an unknown reading), and a Ctrl-C goes on as it is. This is OS
-  integration by nature (each OS has its own signals): one helper, and the only OS difference is which of the three
-  names the `signal` module has. The end-to-end tests send SIGTERM, SIGHUP, and two SIGHUPs 50 ms apart to
-  `status.py` on POSIX and skip on Windows with that reason; the tests of a second signal during the cleanup, of a
-  signal while the CLI starts, of the handlers' restore, of an ignored signal and of a previous handler that goes
-  on use the first stop signal the OS has, and run everywhere. Undoing it means removing `StopGuard` and its call
-  in `run_cli`.
+- **A stop signal or a Ctrl-C kills the CLI's tree too, then ends the reader as that signal would.** Claude Code's
+  Bash tool (its time limit, the user's Esc), `kill` and a closed terminal send SIGTERM or SIGHUP; Python's default
+  handlers end the reader at once, without the cleanup above, and the CLI, in a session of its own, never gets the
+  signal. While the CLI runs, and only then, `stopped_by_signals()` in `reader.py` (a `StopGuard`) sets a handler for
+  SIGINT (Ctrl-C, since round 6), SIGTERM, SIGHUP and, on Windows, SIGBREAK (Ctrl-Break), `GUARDED_SIGNALS`.
+  **The handler never raises** (round 5): a handler that raised could land anywhere, inside `Popen` before the CLI's
+  process was known, inside the cleanup before the kill was sent (a closed terminal sends SIGHUP twice), or inside
+  the restore of the handlers, and each left the CLI running or a traceback in `status.py`. Round 6 found that
+  Python's own Ctrl-C handler did just that: its KeyboardInterrupt, raised inside `Popen` once the child existed,
+  left `Popen` before the process was known, and nothing killed the CLI; so SIGINT is now handled the same way. The
+  handler records the first signal and, once the CLI's process is known, kills its tree itself; killing is
+  idempotent and never raises, and a process already reaped is never killed (its id may be another process's). A
+  signal that came while `Popen` ran is seen right after it returns (`guard.watch`), and the CLI is killed then; one
+  that came before `Popen` keeps the CLI from starting. The wait ends because the CLI dies. A second signal during
+  the cleanup only records again. Once the run and its cleanup are over, the handlers there were before are put
+  back and the recorded signal is delivered again under them (`signal.raise_signal`): by default a stop signal ends
+  the process with its conventional status, and Ctrl-C raises KeyboardInterrupt, shown alone (the reading's failure
+  the kill caused is not chained to it), so `status.py` ends as a Ctrl-C always did (a traceback, exit by SIGINT).
+  A signal set to be ignored (`nohup`, a Ctrl-C ignored in a background job) is left ignored and the reading goes
+  on; a previous handler that goes on makes the reading fail with the signal's name (a RuntimeError, which
+  `status.py` prints as an unknown reading); a KeyboardInterrupt already on its way goes on as it is.
+  - **Whatever leaves `Popen` after the fork still kills the CLI.** `start()` makes the process object before
+    `Popen.__init__` runs, so that an exception raised once the child exists finds it and stops its tree.
+  - **The swaps of the handlers are safe against a signal.** `__enter__` keeps the handler there was before ahead of
+    each swap, and if a signal not swapped yet raises (a Ctrl-C a moment before the guard), it puts back whatever it
+    swapped and lets the exception go on; the CLI has not started. `restore()` gives SIGINT back last: a signal
+    still ours only records, so the loop cannot be interrupted by it, and a handler already given back that raises
+    makes the loop swap again and go on, then the exception goes on.
+  - **What is left of the windows.** A signal before `__enter__` or after `__exit__` meets the handler there was
+    before, with no CLI running, as without the guard. A KeyboardInterrupt can still land in the few bytecodes of
+    `restore()`'s `except` block, after a handler was given back: it would leave the handlers not given back yet as
+    ours, which then only record, until the program ends. It needs a second Ctrl-C within microseconds of the end of
+    the restore, and no CLI can be left running by it: the CLI's tree is killed before the restore starts.
+
+  This is OS integration by nature (each OS has its own signals): one helper, and the only OS difference is which of
+  the names the `signal` module has. The end-to-end tests send SIGTERM, SIGHUP, two SIGHUPs 50 ms apart, a stream of
+  SIGHUPs and a SIGINT (as a terminal's Ctrl-C) to `status.py` on POSIX and skip on Windows with that reason (a
+  console Ctrl-C cannot be sent to one process alone there); the tests of a second signal during the cleanup, of a
+  signal or a Ctrl-C while the CLI starts or runs, of the handlers' restore and swap, of an ignored signal and of a
+  previous handler that goes on run everywhere. Undoing it means removing `StopGuard`, `start()` and their calls in
+  `run_cli`.
 - **`stop()` runs once per process.** A CLI that outlives its kill was stopped by the time limit, then again by the
   cleanup, KILL_WAIT_S more, past `BUDGET_S`; `stop()` now remembers the processes it ran for (a weak set).
 - **Waits and time limits use `time.monotonic`.** The CLI's time limit already did; the wait for the reading lock

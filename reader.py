@@ -197,17 +197,22 @@ else:
 # (SIGTERM, SIGHUP), and a console's Ctrl-Break on Windows (SIGBREAK). Each OS has only some of them (decision D7).
 STOP_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name))
 
+# What StopGuard handles: Ctrl-C (SIGINT, every OS has it) the same way as the stop signals.
+GUARDED_SIGNALS = (signal.SIGINT, *STOP_SIGNALS)
+
 
 class StopGuard:
-    """While the CLI runs, the stop signals are recorded, never raised: a handler that raised could land anywhere,
-    inside Popen before the CLI's process is known, inside the cleanup before the kill is sent, or inside the
-    restore of the handlers, and leave the CLI running or a traceback behind (decision D7).
+    """While the CLI runs, Ctrl-C and the stop signals are recorded, never raised: a handler that raised (Python's
+    own KeyboardInterrupt included) could land anywhere, inside Popen before the CLI's process is known, inside the
+    cleanup before the kill is sent, or inside the restore of the handlers, and leave the CLI running or a traceback
+    behind (decision D7).
 
     The handler records the first signal and, once the CLI's process is known (`watch`), kills its tree itself; a
     signal that came while the CLI started is acted on as soon as its process is known. Killing twice is harmless.
-    On exit, the handlers there were before are put back, then the recorded signal is raised again under them,
-    which, by default, ends the process with that signal's conventional status. A signal set to be ignored (nohup)
-    stays ignored. Only the main thread can set handlers: elsewhere, nothing changes.
+    On exit, the handlers there were before are put back, then the recorded signal is delivered again under them:
+    by default a stop signal ends the process with its conventional status and Ctrl-C raises KeyboardInterrupt, as
+    they would have without the guard. A signal set to be ignored (nohup) stays ignored. Only the main thread can
+    set handlers: elsewhere, nothing changes.
     """
 
     def __init__(self):
@@ -230,7 +235,7 @@ class StopGuard:
             kill_tree(process)
 
     def watch(self, process):
-        """The CLI's process, once Popen has returned: killed at once when a stop signal came while it started."""
+        """The CLI's process, once Popen has returned: killed at once when a signal came while it started."""
         self.process = process
         if self.number is not None:
             self.kill()
@@ -241,31 +246,66 @@ class StopGuard:
 
     def __enter__(self):
         try:
-            for number in STOP_SIGNALS:
-                if signal.getsignal(number) is not signal.SIG_IGN:
-                    self.previous[number] = signal.signal(number, self.handler)
+            for number in GUARDED_SIGNALS:
+                before = signal.getsignal(number)
+                if before is signal.SIG_IGN:
+                    continue
+                # Kept before the swap: whatever lands between the two, the restore puts this one back.
+                self.previous[number] = before
+                signal.signal(number, self.handler)
         except ValueError:
-            pass
+            # Not the main thread: no handler can be set, and none was.
+            self.previous.clear()
+        except BaseException:
+            # A signal not swapped yet went to its own handler, which raised (Ctrl-C before the swap): the CLI has not
+            # started, so the handlers are put back and the exception goes on.
+            self.restore()
+            raise
         return self
+
+    def restore(self):
+        """Put back the handlers there were before, Ctrl-C's last. Ours only records, so a signal still ours cannot
+        interrupt the loop; one already given back goes to the handler there was before, as after the run, and if
+        that handler raises (Ctrl-C), the swap is tried again, the rest is restored, and the exception goes on."""
+        previous, self.previous = self.previous, {}
+        raised = None
+        for number, handler in reversed(previous.items()):
+            wanted = signal.SIG_DFL if handler is None else handler
+            while True:
+                try:
+                    signal.signal(number, wanted)
+                    break
+                except (ValueError, TypeError, OSError) as error:
+                    # signal.signal's own errors: trying again would fail again.
+                    raised = raised or error
+                    break
+                except BaseException as error:
+                    # A handler given back raised, before or after the swap: swapping again is harmless.
+                    raised = raised or error
+        if raised is not None:
+            raise raised
 
     def __exit__(self, kind, error, trace):
         self.forget()
-        # Our handler only records, so a signal landing in this loop cannot interrupt it.
-        previous, self.previous = self.previous, {}
-        for number, handler in previous.items():
-            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        self.restore()
         if self.number is None:
             return False
-        signal.raise_signal(self.number)
+        try:
+            # Python runs the handler there was before inside raise_signal, so what it raises comes from here.
+            signal.raise_signal(self.number)
+        except BaseException as raised:
+            # Ctrl-C ends the program as it would have without the guard: only its KeyboardInterrupt is shown, not
+            # the failure of the reading the kill caused.
+            raise raised from None
         if kind is not None and issubclass(kind, KeyboardInterrupt):
-            # Ctrl-C goes on as it is, never swallowed.
+            # A KeyboardInterrupt already on its way goes on as it is, never swallowed.
             return False
         # The handler there was before chose to go on: this reading ends as failed.
         raise RuntimeError(f"the reading was stopped by {signal.Signals(self.number).name}") from None
 
 
 def stopped_by_signals():
-    """The guard of the stop signals while the CLI runs (StopGuard), as a context manager."""
+    """The guard of Ctrl-C and the stop signals while the CLI runs (StopGuard), as a context manager."""
     return StopGuard()
 
 
@@ -320,12 +360,31 @@ def wait_for(process, out, err, timeout):
                 raise RuntimeError(f"`claude -p /usage` gave no answer within {timeout:g} s") from error
 
 
+def start(claude, folder, env, out, err):
+    """Start the CLI. The process object is made before Popen runs, so that whatever leaves Popen once the child
+    exists (an exception raised after the fork) still finds it and kills its tree: nothing else knows the child."""
+    popen = subprocess.Popen
+    process = popen.__new__(popen) if isinstance(popen, type) else None
+    options = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=folder, env=child_env(env), **TREE_OPTIONS)
+    try:
+        if process is None:
+            return popen([claude, *COMMAND], **options)
+        process.__init__([claude, *COMMAND], **options)
+        return process
+    except BaseException as error:
+        if getattr(process, "pid", None) is not None and getattr(process, "returncode", 0) is None:
+            stop(process)
+        if isinstance(error, OSError):
+            raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
+        raise
+
+
 def run_cli(folder, env=None, timeout=None):
     """Run the claude CLI found on the PATH in `folder` and parse its /usage stream.
 
     Its output goes to temporary files, not pipes: a helper the CLI leaves behind cannot then hold a pipe open and
     keep the reader waiting. On a timeout, past OUTPUT_CAP_BYTES of output, or on any exception while it runs
-    (Ctrl-C), or on a stop signal (StopGuard), its whole process tree is killed; after a normal exit, the
+    (an OSError), or on Ctrl-C or a stop signal (StopGuard), its whole process tree is killed; after a normal exit, the
     helpers it left are (kill_leftovers).
     """
     env = dict(os.environ) if env is None else env
@@ -344,20 +403,9 @@ def run_in(claude, folder, env, timeout, guard):
             if guard.number is not None:
                 # Stopped before the CLI started: it is not started at all.
                 raise RuntimeError("the reading was stopped before the CLI started")
+            process = start(claude, folder, env, out, err)
             try:
-                process = subprocess.Popen(
-                    [claude, *COMMAND],
-                    stdin=subprocess.DEVNULL,
-                    stdout=out,
-                    stderr=err,
-                    cwd=folder,
-                    env=child_env(env),
-                    **TREE_OPTIONS,
-                )
-            except OSError as error:
-                raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
-            guard.watch(process)
-            try:
+                guard.watch(process)
                 code = wait_for(process, out, err, timeout)
             except BaseException:
                 # Ctrl-C, a failing disk, anything: the CLI runs in a session of its own, so nothing else stops it.

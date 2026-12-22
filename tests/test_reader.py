@@ -1464,3 +1464,215 @@ def test_sighups_sent_until_the_reader_ends_leave_no_cli_and_no_traceback(env, c
             status.communicate()
         if pid is not None and alive(pid):
             os.kill(pid, signal.SIGKILL)
+
+
+# ---------------------------------------------------------------------- round 6 fixes: Ctrl-C handled by StopGuard
+
+
+@contextlib.contextmanager
+def ctrl_c_handler(handler=None):
+    """SIGINT set to `handler` (Python's own KeyboardInterrupt by default) for the test, whatever the runner set."""
+    import signal
+
+    before = signal.signal(signal.SIGINT, signal.default_int_handler if handler is None else handler)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGINT, before)
+
+
+def test_ctrl_c_is_guarded_like_the_stop_signals():
+    import signal
+
+    assert reader.GUARDED_SIGNALS[0] == signal.SIGINT
+    assert set(reader.STOP_SIGNALS) <= set(reader.GUARDED_SIGNALS)
+
+
+def test_a_real_ctrl_c_while_the_cli_starts_kills_it_and_ends_as_a_ctrl_c(env, claude, tmp_path, monkeypatch):
+    # A real SIGINT, delivered inside Popen once the child exists: StopGuard records it, kills the CLI as soon as its
+    # process is known, and raises KeyboardInterrupt once the handlers are back, without the reading's own failure.
+    import signal
+
+    (claude.folder / "fake_claude.py").write_text(BEAT_FAKE, encoding="utf-8")
+    beat = claude.folder / "heartbeat"
+    real_popen = subprocess.Popen
+
+    class CtrlCPopen(real_popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(reader.subprocess, "Popen", CtrlCPopen)
+    try:
+        with ctrl_c_handler(), pytest.raises(KeyboardInterrupt) as raised:
+            reader.run_cli(tmp_path / "work", env, timeout=20)
+            pytest.fail("the Ctrl-C did not end the reading")
+        assert raised.value.__suppress_context__, "the reading's failure is shown under the Ctrl-C"
+        assert signal.getsignal(signal.SIGINT) is not signal.SIG_IGN
+        time.sleep(0.5)
+        assert not beating(beat), "the claude CLI still runs after a Ctrl-C landed while it started"
+    finally:
+        (claude.folder / "stop").write_text("", encoding="utf-8")
+
+
+def test_a_real_ctrl_c_while_the_cli_runs_kills_it_and_restores_the_handler(env, claude, tmp_path, monkeypatch):
+    import signal
+
+    (claude.folder / "fake_claude.py").write_text(BEAT_FAKE, encoding="utf-8")
+    beat = claude.folder / "heartbeat"
+    real_wait = reader.wait_for
+
+    def wait_then_ctrl_c(process, out, err, timeout):
+        deadline = time.monotonic() + 20
+        while not beat.exists():
+            assert time.monotonic() < deadline, "the fake claude never started"
+            time.sleep(0.05)
+        signal.raise_signal(signal.SIGINT)
+        # The handler only records and kills: the wait goes on and ends because the CLI dies.
+        return real_wait(process, out, err, timeout)
+
+    monkeypatch.setattr(reader, "wait_for", wait_then_ctrl_c)
+    try:
+        with ctrl_c_handler():
+            with pytest.raises(KeyboardInterrupt):
+                reader.run_cli(tmp_path / "work", env, timeout=20)
+            assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+        time.sleep(0.5)
+        assert not beating(beat), "the claude CLI still runs after a Ctrl-C while it ran"
+    finally:
+        (claude.folder / "stop").write_text("", encoding="utf-8")
+
+
+def test_an_ignored_ctrl_c_stays_ignored_and_the_reading_goes_on(env, claude, tmp_path, monkeypatch):
+    import signal
+
+    claude.answer(scoped_stream())
+    real_wait = reader.wait_for
+
+    def wait_with_a_ctrl_c(process, out, err, timeout):
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+        signal.raise_signal(signal.SIGINT)
+        return real_wait(process, out, err, timeout)
+
+    monkeypatch.setattr(reader, "wait_for", wait_with_a_ctrl_c)
+    with ctrl_c_handler(signal.SIG_IGN):
+        assert reader.run_cli(tmp_path / "work", env)["report"]["rate_limits"]["limits"][0]["percent"] == 69
+        assert signal.getsignal(signal.SIGINT) is signal.SIG_IGN
+
+
+def test_a_ctrl_c_whose_handler_goes_on_fails_the_reading():
+    import signal
+
+    seen = []
+    with ctrl_c_handler(lambda found, frame: seen.append(found)):
+        with pytest.raises(RuntimeError, match="stopped by SIGINT"), reader.stopped_by_signals():
+            signal.raise_signal(signal.SIGINT)
+        assert seen == [signal.SIGINT]
+
+
+def test_a_ctrl_c_during_the_swap_of_the_handlers_puts_them_all_back(monkeypatch):
+    # A Ctrl-C landing in __enter__, once SIGINT is ours but before the other signals are: Python raises it from the
+    # handler of a signal not swapped yet, or right after a swap. Whatever was swapped must go back, or a dead guard
+    # would swallow those signals for the rest of the program.
+    import signal
+
+    real_signal = signal.signal
+    before = {number: signal.getsignal(number) for number in reader.GUARDED_SIGNALS}
+    calls = []
+
+    def interrupted(number, handler):
+        found = real_signal(number, handler)
+        calls.append(number)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return found
+
+    monkeypatch.setattr(reader.signal, "signal", interrupted)
+    with ctrl_c_handler(), pytest.raises(KeyboardInterrupt), reader.stopped_by_signals():
+        pytest.fail("the guard went on after a Ctrl-C during its swap")
+    monkeypatch.undo()
+    assert {number: signal.getsignal(number) for number in reader.GUARDED_SIGNALS if number != signal.SIGINT} == {
+        number: handler for number, handler in before.items() if number != signal.SIGINT
+    }
+
+
+def test_a_ctrl_c_during_the_restore_still_restores_every_handler(monkeypatch):
+    # A Ctrl-C landing in __exit__'s restore, raised by a handler already given back: the rest is put back too, then
+    # the KeyboardInterrupt goes on.
+    import signal
+
+    seen = []
+
+    def mine(number, frame):
+        seen.append(number)
+
+    before = {number: signal.signal(number, mine) for number in reader.STOP_SIGNALS}
+    real_signal = signal.signal
+    raised = []
+
+    def interrupted(number, handler):
+        found = real_signal(number, handler)
+        if handler is mine and not raised:
+            raised.append(number)
+            raise KeyboardInterrupt
+        return found
+
+    try:
+        with ctrl_c_handler():
+            with pytest.raises(KeyboardInterrupt), reader.stopped_by_signals():
+                monkeypatch.setattr(reader.signal, "signal", interrupted)
+            monkeypatch.undo()
+            assert raised, "the restore never ran"
+            assert all(signal.getsignal(number) is mine for number in reader.STOP_SIGNALS)
+            assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+    finally:
+        monkeypatch.undo()
+        for number, handler in before.items():
+            signal.signal(number, handler)
+    assert seen == []
+
+
+# A terminal's Ctrl-C reaches the foreground process with Python's own SIGINT handler set, whatever the test runner
+# had (a runner started in the background has SIGINT ignored, which its children would inherit).
+AS_IN_A_TERMINAL = (
+    "import runpy, signal, sys; signal.signal(signal.SIGINT, signal.default_int_handler); "
+    "sys.argv = [sys.argv[1]]; runpy.run_path(sys.argv[0], run_name='__main__')"
+)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="a console Ctrl-C cannot be sent to one process alone on Windows")
+def test_a_ctrl_c_to_status_py_leaves_no_cli_and_ends_as_a_ctrl_c(env, claude, tmp_path):
+    import signal
+
+    (claude.folder / "fake_claude.py").write_text(PID_FAKE, encoding="utf-8")
+    pid_file = claude.folder / "pid"
+    status = subprocess.Popen(
+        [sys.executable, "-c", AS_IN_A_TERMINAL, str(HERE / "status.py")],
+        env={**os.environ, **env},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    pid = None
+    try:
+        deadline = time.monotonic() + 20
+        while not (pid_file.exists() and pid_file.read_text(encoding="utf-8")):
+            assert time.monotonic() < deadline, "the fake claude never started"
+            assert status.poll() is None, "status.py ended before the CLI started"
+            time.sleep(0.05)
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        status.send_signal(signal.SIGINT)
+        _, errors = status.communicate(timeout=10)
+        time.sleep(0.5)
+        assert not alive(pid), "the claude CLI still runs after a Ctrl-C stopped the reader"
+        # Python ends on an uncaught KeyboardInterrupt by SIGINT itself, as a Ctrl-C always did.
+        assert status.returncode == -signal.SIGINT, status.returncode
+        text = errors.decode("utf-8", errors="replace")
+        assert text.rstrip().endswith("KeyboardInterrupt"), text
+        assert "During handling" not in text, text
+    finally:
+        if status.poll() is None:
+            status.kill()
+            status.communicate()
+        if pid is not None and alive(pid):
+            os.kill(pid, signal.SIGKILL)
