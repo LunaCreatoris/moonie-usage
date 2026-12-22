@@ -40,14 +40,20 @@ The skill can be invoked by Claude, so you can ask Claude, or an agent, to read 
 - A reading younger than `MOONIE_USAGE_CACHE` seconds is reused, so agents asking in a row run the CLI once. An older
   one is renewed first, which takes a few seconds.
 - Only one process runs the CLI at a time: the others wait for its reading.
-- When a renewal fails, the last good reading is given, with its age and the reason. With none, the view says
-  `unknown` and why: `claude` not on the `PATH`, no answer in time, an error exit, or no usage report (the login
-  must be a claude.ai one that shows the plan, not an API key, a setup-token or usage-based billing).
+- When a renewal fails, the last good reading is given, with its age and the reason: the last `/usage` reading, or
+  the status line's figures when you use the [status line](#status-line-optional-fallback) and they are newer. With
+  none, the view says `unknown` and why: `claude` not on the `PATH`, no answer within 60 s, an error exit, or no usage
+  report (the login must be a claude.ai one that shows the plan, not an API key, a setup-token or usage-based
+  billing).
+- A failed renewal is remembered for `MOONIE_USAGE_CACHE` seconds: readings in that window give the last good
+  reading and that failure's reason rather than running the CLI again, so a hung CLI is waited for once, not once per
+  agent.
 - A report of a shape this version does not expect fails with its reason rather than showing a wrong number; a limit
   kind it does not know is left out and named.
 
 `/moonie-usage:config --lang=fr` shows the short view in another language, with no agent translating it: any of the
-24 locales in `status_text.py`, or its short name.
+24 locales in `status_text.py`, or its short name. `/moonie-usage:config` alone shows the current choice. Only you can
+run it: Claude cannot invoke it.
 
 In a clone, `just status` prints the same reading as plain lines, in English:
 
@@ -58,13 +64,14 @@ seven-day (Fable): 0%, resets 2026-11-20 21:59 (local time)
 reading: cached, 12 s old, from claude /usage
 ```
 
-## Status-line feed (optional)
+## Status line (optional fallback)
 
 Claude Code passes its status-line command the five-hour and weekly windows of the plan (`rate_limits`). The plugin's
 `statusline.py` can be that command: it prints a short line such as `5h 23% · 7d 41%`, and keeps those two windows
-in the plugin's state folder. That reading is a fallback only: the view always reads `/usage` (or reuses its recent
-reading), and uses the status-line figures only when a `/usage` reading fails and they are newer than the last good
-one, and then says so. They carry no model-scoped limit and no extra usage, so only a `/usage` reading shows those.
+in the plugin's state folder. It is not a source of its own, only a fallback: the view always reads `/usage` (or
+reuses its recent reading), and uses the status-line figures only when a `/usage` reading fails and they are newer
+than the last good one, and then names the status line as its source. They carry no model-scoped limit and no extra
+usage, so only a `/usage` reading shows those.
 
 The plugin never edits your settings. To use it, add this by hand to your Claude Code settings
 (`settings.json` in your Claude Code configuration folder), with the path of a clone of this repository: the installed
@@ -105,9 +112,17 @@ claude -p /usage --output-format stream-json --verbose --setting-sources "" --st
 
 It runs from the plugin's state folder, with no setting source and no MCP server, so no project, hook or server of
 yours loads, and no session is saved. `/usage` is a local command: no model request is made and no token is spent.
-The plugin reads the structured `usage_report` that Claude Code attaches to the `/usage` answer, as Anthropic
-documents it in the Agent SDK reference (`SDKUsageReport`), and, with the optional feed, the documented `rate_limits`
-fields of the status line. It never reads, copies or stores a credential: Claude Code signs in by itself.
+The plugin does not use the Agent SDK: it reads the structured `usage_report` that Claude Code attaches to the
+`/usage` answer, the same report the Agent SDK reference documents (`SDKUsageReport`), and, with the optional status
+line fallback, the documented `rate_limits` fields of the status line. It never reads, copies or stores a credential:
+Claude Code signs in by itself.
+
+For that one run only, never in your own environment, the plugin drops the variables that would make Claude Code sign
+in with something other than your claude.ai login, send its requests elsewhere, or believe it runs inside another
+session (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`,
+`CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX`, `CLAUDE_CODE_USE_FOUNDRY`), and sets `DISABLE_AUTOUPDATER=1` so
+that a reading never starts an update of Claude Code. A reading that runs past 60 s is stopped, with every process
+Claude Code started for it.
 
 ## Personal use only
 

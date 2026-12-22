@@ -1,10 +1,11 @@
-"""An optional Claude Code status line that also feeds the usage reading.
+"""An optional Claude Code status line whose figures are the usage reading's fallback, never a source of its own.
 
 Set it by hand as the `statusLine` command of your Claude Code settings (see the README). Claude Code runs it with
 its session data as JSON on stdin; when that data holds `rate_limits.five_hour` or `rate_limits.seven_day`
 (`used_percentage` from 0 to 100, `resets_at` in Unix epoch seconds), this writes them to the plugin's state folder
 as a status-line reading with its time, and prints a short line such as `5h 23% · 7d 41%`. Each window may be
-absent: Claude Code only sends what it has.
+absent: Claude Code only sends what it has. The view gives that reading only when a `/usage` reading fails and it is
+the newer one (reader.current, decision D6).
 
 It never edits a setting, and only reads `rate_limits` from its input. It always exits 0. This file must stay
 importable by an older Python, like the status it serves.

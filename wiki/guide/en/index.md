@@ -18,11 +18,14 @@ something heavy.
   request.
 - **No credential handled**: it runs your own Claude Code, signed in as you already are, and never reads, copies or
   stores a password or a token.
+- **Nothing of yours loaded**: the reading runs Claude Code without your projects, hooks, MCP servers or saved
+  sessions, ignores an API key or another provider set in your environment, and never starts an update of Claude
+  Code.
 
 ## Install {#install}
 
-You need Claude Code, signed in with your claude.ai account and found as `claude` by your terminal, and Python 3.10
-or later. Nothing else is installed.
+You need Claude Code 2.1.332 or later, signed in with your claude.ai account and found as `claude` by your terminal,
+and Python 3.10 or later. Nothing else is installed: no Node.js, no npm, no SDK.
 
 1. Add the plugin's marketplace, from a clone of its repository (its folder) or from its git URL:
    `claude plugin marketplace add <path-or-git-url>`
@@ -50,8 +53,11 @@ and red at 95%. That is only a colour: nothing is blocked.
 - A reading younger than a minute is reused, so several agents asking in a row only read once. An older one is
   renewed first, which takes a few seconds.
 - When a renewal fails, the view gives the last good reading, with its age and the reason: the last `/usage`
-  reading, or the status line's figures when they are newer (see below). With none, it says `unknown` and why: for
-  instance Claude Code cannot be found, or it is not signed in with a claude.ai account that shows the plan.
+  reading, or the status line's figures when you use it and they are newer (see below). With none, it says `unknown`
+  and why: for instance Claude Code cannot be found, gives no answer within a minute, or is not signed in with a
+  claude.ai account that shows the plan.
+- A failed renewal is not tried again for a minute: in that time the view gives the last good reading and the reason
+  at once, so a Claude Code that hangs is only waited for once.
 - If Claude Code ever reports the usage in a form this version does not expect, the view says so rather than showing
   a wrong figure.
 - With a Python older than 3.10, the view says `unknown` with that reason rather than failing.
@@ -59,15 +65,16 @@ and red at 95%. That is only a colour: nothing is blocked.
 ### Language {#language}
 
 `/moonie-usage:config --lang=fr` shows the view in French. Any of the 24 languages offered works, by its locale
-(such as `zh_TW`) or its short name (such as `fr`). `/moonie-usage:config` alone shows the current choice.
+(such as `zh_TW`) or its short name (such as `fr`). `/moonie-usage:config` alone shows the current choice. Only you
+can run this command: Claude does not run it by itself.
 
-### Status line {#status-line}
+### Status line (optional fallback) {#status-line}
 
-Optionally, the plugin can also be your Claude Code status line. It then shows a short line such as
-`5h 23% · 7d 41%` under your prompt. The usage view still reads `/usage` (or reuses its reading of the last minute),
-and uses the status line's figures only as a fallback: when a `/usage` reading fails and those figures are newer than
-the last good one. The status line carries no model or surface limit and no extra usage: the view shows those only
-from a `/usage` reading.
+Optionally, the plugin can also be your Claude Code status line. It then shows a short line such as `5h 23% · 7d 41%`
+under your prompt. It is not a second source: the usage view still reads `/usage` (or reuses its reading of the last
+minute), and uses the status line's figures only as a fallback: when a `/usage` reading fails and those figures are
+newer than the last good one. The status line carries no model or surface limit and no extra usage: the view shows those
+only from a `/usage` reading.
 
 The plugin never changes your settings. To turn this on, add these lines yourself to the `settings.json` of your
 Claude Code configuration, with the folder where you cloned the plugin (on Windows, write `py -3` in place of

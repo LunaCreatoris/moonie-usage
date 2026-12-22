@@ -85,7 +85,7 @@ binary, so the CLI gives the same report with nothing to install. Checked on CLI
 Undoing it means restoring `sdk/read_usage.mjs`, `package.json`, `package-lock.json`, the `setup` recipe and the Node
 tests from the commit before this decision, and the `fetch` of `reader.py`.
 
-## D6. An optional status line feeds the reading (2026-12-22)
+## D6. An optional status line is a fallback for the reading, not a source of its own (2026-12-22)
 
 Claude Code passes its status-line command the documented `rate_limits.five_hour` and `rate_limits.seven_day`
 (`used_percentage` 0-100, `resets_at` in Unix seconds; each may be absent, and is dropped once it resets).
