@@ -1069,3 +1069,56 @@ def test_a_reading_queued_behind_a_hung_one_ends_within_the_bash_tool_time_limit
     finally:
         lock.release()
     assert clock() - start < BASH_TOOL_TIMEOUT_S, f"the reading took {clock() - start:g} s"
+
+
+# ---------------------------------------------------------------------- round 4 fixes: stop signals, a fresh failure
+
+
+def test_the_stop_signal_handlers_are_restored_after_the_cli_runs(env, claude, tmp_path):
+    import signal
+
+    seen = []
+
+    def mine(number, frame):
+        seen.append(number)
+
+    before = {number: signal.signal(number, mine) for number in reader.STOP_SIGNALS}
+    try:
+        claude.answer(scoped_stream())
+        reader.run_cli(tmp_path / "work", env)
+        assert all(signal.getsignal(number) is mine for number in reader.STOP_SIGNALS)
+    finally:
+        for number, handler in before.items():
+            signal.signal(number, handler)
+    assert seen == []
+
+
+def test_an_ignored_stop_signal_stays_ignored_while_the_cli_runs():
+    import signal
+
+    number = reader.STOP_SIGNALS[0]
+    before = signal.signal(number, signal.SIG_IGN)
+    try:
+        with reader.stopped_by_signals():
+            assert signal.getsignal(number) is signal.SIG_IGN
+            signal.raise_signal(number)
+        assert signal.getsignal(number) is signal.SIG_IGN
+    finally:
+        signal.signal(number, before)
+
+
+def test_a_stop_signal_goes_to_the_previous_handler_and_fails_the_reading_when_it_goes_on():
+    import signal
+
+    number = reader.STOP_SIGNALS[0]
+    seen = []
+    before = signal.signal(number, lambda found, frame: seen.append(found))
+    try:
+        with pytest.raises(RuntimeError, match="stopped by SIG"), reader.stopped_by_signals():
+            signal.raise_signal(number)
+            time.sleep(1)
+            pytest.fail("the stop signal did not end the CLI's run")
+        assert seen == [number]
+    finally:
+        signal.signal(number, before)
+

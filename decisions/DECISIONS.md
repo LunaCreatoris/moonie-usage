@@ -133,6 +133,19 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   while any member lives, so `killpg` can only hit the CLI's own helpers. Not on Windows: once the CLI has exited,
   its process id can be reused at once, and `taskkill /T` would stop an unrelated process; a job object would do it
   safely (ROADMAP). The test of it skips on Windows with that reason.
+- **A stop signal kills the CLI's tree too, then ends the reader as that signal would.** Claude Code's Bash tool
+  (its time limit, the user's Esc), `kill` and a closed terminal send SIGTERM or SIGHUP; Python's default handlers
+  end the reader at once, without the cleanup above, and the CLI, in a session of its own, never gets the signal.
+  While the CLI runs, and only then, `stopped_by_signals()` in `reader.py` sets a handler for SIGTERM, SIGHUP and,
+  on Windows, SIGBREAK (Ctrl-Break) that raises `Stopped`, a BaseException that the cleanup sees like Ctrl-C. Once
+  the tree is killed, the handlers there were before are put back and the signal is raised again under them: by
+  default the process ends with that signal's conventional status. A signal set to be ignored (`nohup`) is left
+  ignored; a previous handler that goes on makes the reading fail with the signal's name. This is OS integration
+  by nature (each OS has its own signals): one helper, and the only OS difference is which of the three names the
+  `signal` module has. The end-to-end test sends SIGTERM and SIGHUP to `status.py` on POSIX and skips on Windows
+  with that reason; the tests of the handlers' restore, of an ignored signal and of a previous handler that goes on
+  use the first stop signal the OS has, and run everywhere. Undoing it means removing the helper and its call in
+  `run_cli`.
 - **`ANTHROPIC_BASE_URL` is dropped from the CLI's environment** as well: it redirects the CLI to another server
   (a proxy or another provider), which has no claude.ai plan to report.
 - **The PATH search survives odd entries**: an entry starting with `~` is expanded (as a shell does), and an entry

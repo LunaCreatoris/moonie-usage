@@ -12,6 +12,7 @@ fails, the last good one is given instead, with its age and the reason.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import os
@@ -181,6 +182,54 @@ else:
             pass
 
 
+# The signals that stop a command, beside Ctrl-C: Claude Code's Bash tool, `kill` and a closed terminal send them
+# (SIGTERM, SIGHUP), and a console's Ctrl-Break on Windows (SIGBREAK). Each OS has only some of them (decision D7).
+STOP_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name))
+
+
+class Stopped(BaseException):
+    """A stop signal received while the CLI runs: a BaseException, like KeyboardInterrupt, so that only the cleanup
+    that kills the CLI's tree sees it."""
+
+    def __init__(self, number):
+        super().__init__(number)
+        self.number = number
+
+
+@contextlib.contextmanager
+def stopped_by_signals():
+    """While the CLI runs, a stop signal raises Stopped, so that the CLI's tree is killed (it runs in a session or
+    group of its own, which the signal never reaches); then the signal is raised again under the handler there was
+    before, which, by default, ends the process with that signal's conventional status. A signal set to be ignored
+    (nohup) stays ignored. Only the main thread can set handlers: elsewhere, nothing changes."""
+    previous = {}
+
+    def handler(number, frame):
+        raise Stopped(number)
+
+    try:
+        for number in STOP_SIGNALS:
+            if signal.getsignal(number) is not signal.SIG_IGN:
+                previous[number] = signal.signal(number, handler)
+    except ValueError:
+        pass
+    try:
+        yield
+    except Stopped as stop:
+        restore(previous)
+        previous = {}
+        signal.raise_signal(stop.number)
+        # The handler there was before chose to go on: this reading ends as failed.
+        raise RuntimeError(f"the reading was stopped by {signal.Signals(stop.number).name}") from None
+    finally:
+        restore(previous)
+
+
+def restore(previous):
+    for number, handler in previous.items():
+        signal.signal(number, signal.SIG_DFL if handler is None else handler)
+
+
 def output_of(handle):
     handle.seek(0)
     return handle.read(OUTPUT_CAP_BYTES + 1).decode("utf-8", errors="replace")
@@ -229,14 +278,19 @@ def run_cli(folder, env=None, timeout=None):
 
     Its output goes to temporary files, not pipes: a helper the CLI leaves behind cannot then hold a pipe open and
     keep the reader waiting. On a timeout, past OUTPUT_CAP_BYTES of output, or on any exception while it runs
-    (Ctrl-C included), its whole process tree is killed; after a normal exit, the helpers it left are
-    (kill_leftovers).
+    (Ctrl-C, or a stop signal: stopped_by_signals), its whole process tree is killed; after a normal exit, the
+    helpers it left are (kill_leftovers).
     """
     env = dict(os.environ) if env is None else env
     timeout = usage.TIMEOUT_S if timeout is None else timeout
     claude = find_claude(env)
     if claude is None:
         raise RuntimeError("`claude` is not on the PATH: install Claude Code, or start it from a shell that finds it")
+    with stopped_by_signals():
+        return run_in(claude, folder, env, timeout)
+
+
+def run_in(claude, folder, env, timeout):
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
