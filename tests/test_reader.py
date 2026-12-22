@@ -1122,3 +1122,53 @@ def test_a_stop_signal_goes_to_the_previous_handler_and_fails_the_reading_when_i
     finally:
         signal.signal(number, before)
 
+
+def test_a_fresh_failure_is_reused_without_running_the_cli_again(env):
+    store(env, NOW - 600, 33.0)
+    calls = []
+
+    def hung(folder):
+        calls.append(folder)
+        raise RuntimeError("`claude -p /usage` gave no answer within 60 s")
+
+    reader.current(env, lambda: NOW, hung)
+    record, note = reader.current(env, lambda: NOW + 30, hung)
+    assert len(calls) == 1
+    assert record["seven_day"]["used_percentage"] == 33.0
+    assert note == "last good reading, as a reading just failed: `claude -p /usage` gave no answer within 60 s"
+    reader.current(env, lambda: NOW + 120, hung)
+    assert len(calls) == 2, "a failure older than the cache window must not stop a new reading"
+
+
+def test_a_fresh_failure_without_a_good_reading_says_why(env):
+    reader.current(env, lambda: NOW, failing)
+    assert reader.current(env, lambda: NOW + 1, lambda folder: pytest.fail("the CLI ran again")) == (
+        None,
+        "`claude` is not on the PATH",
+    )
+
+
+def test_a_reading_stored_after_a_failure_wins_over_it(env):
+    reader.current(env, lambda: NOW, failing)
+    store(env, NOW + 5, 44.0)
+    record, note = reader.current(env, lambda: NOW + 70, lambda folder: answer(45))
+    assert note == "fresh" and record["seven_day"]["used_percentage"] == 45.0
+
+
+def test_a_waiter_reuses_the_failure_of_the_reading_it_waited_for(env):
+    store(env, NOW - 600, 12.0)
+    lock = held(env)
+    clock, move = moving_clock()
+
+    def sleep(seconds):
+        move(seconds)
+        if clock() >= NOW + 10 and lock is not None:
+            reader.keep_failure(env, clock(), "`claude -p /usage` gave no answer within 60 s")
+            lock.release()
+
+    try:
+        record, note = reader.current(env, clock, lambda folder: pytest.fail("the CLI ran again"), sleep)
+    finally:
+        lock.release()
+    assert record["seven_day"]["used_percentage"] == 12.0
+    assert note == "last good reading, as a reading just failed: `claude -p /usage` gave no answer within 60 s"

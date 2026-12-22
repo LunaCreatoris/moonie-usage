@@ -146,6 +146,19 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   with that reason; the tests of the handlers' restore, of an ignored signal and of a previous handler that goes on
   use the first stop signal the OS has, and run everywhere. Undoing it means removing the helper and its call in
   `run_cli`.
+- **A reading ends within 110 s, under the Bash tool's two minutes.** A reading queued behind a hung one waited for
+  the lock up to the CLI's time limit and then ran a CLI of its own to that limit: 130 s, past the 120 s after which
+  the Bash tool stops the command and the agent sees no output. Two measures, both kept:
+  - **A budget.** `BUDGET_S` (110 s) bounds the wait plus the run: the lock wait is what is left once the CLI's
+    time limit and the kill of its tree are set aside (`LOCK_WAIT_S` = 110 - 60 - 5 = 45 s). A reading still
+    running past it gives the last good reading, as before. 10 s of margin cover Python's start and the polling.
+  - **A fresh failure is reused.** A failed reading is recorded with its time and reason (`failure.json` in the
+    state folder). For the cache window (`MOONIE_USAGE_CACHE`), a reading, before taking the lock and again once it
+    has it, gives that failure (the last good reading and the reason) instead of running the CLI again, unless a
+    reading stored since is newer. A hung CLI then costs one time limit per cache window, not one per agent
+    queued behind it. The budget alone would keep each reading under 120 s, but every agent would still run its own
+    hung CLI in turn.
+  Undoing it means going back to `LOCK_WAIT_S` = 80 s and removing `keep_failure` and `just_failed`.
 - **`ANTHROPIC_BASE_URL` is dropped from the CLI's environment** as well: it redirects the CLI to another server
   (a proxy or another provider), which has no claude.ai plan to report.
 - **The PATH search survives odd entries**: an entry starting with `~` is expanded (as a shell does), and an entry

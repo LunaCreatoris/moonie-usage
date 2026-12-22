@@ -6,8 +6,9 @@ folder, with no setting sources and no MCP servers, so that no project, hook or 
 
 A reading younger than MOONIE_USAGE_CACHE seconds (60) is reused, so several agents asking in a row run the CLI once;
 a status-line reading (statusline.py) that young is used too, when it covers the windows the plan has. Only one
-process runs the CLI at a time (an OS file lock, file_lock.py): the others wait for its reading. When a reading
-fails, the last good one is given instead, with its age and the reason.
+process runs the CLI at a time (an OS file lock, file_lock.py): the others wait for its reading, within a budget
+that keeps a reading under the Bash tool's time limit. When a reading fails, the last good one is given instead, with
+its age and the reason, and that failure is reused for the cache window rather than running the CLI again.
 """
 
 from __future__ import annotations
@@ -30,15 +31,19 @@ import usage  # noqa: E402
 from file_lock import FileLock  # noqa: E402
 from platform_dirs import user_cache_dir  # noqa: E402
 
-# How long a reading waits for another process's reading: the CLI's own time limit, and some.
-LOCK_WAIT_S = usage.TIMEOUT_S + 20
+# How long a killed CLI's process tree gets to go, and how much of its error output a note keeps.
+KILL_WAIT_S = 5
+DETAIL_LENGTH = 200
+# The most one reading may take, waiting for another process's reading plus running the CLI: 10 s under the two
+# minutes Claude Code's Bash tool gives a command, which stops it past them with no output at all (decision D7).
+BUDGET_S = 110
+# How long a reading waits for another process's reading: what the budget leaves once the CLI's own time limit and
+# the kill of its tree are set aside, so that running the CLI after the wait still fits.
+LOCK_WAIT_S = BUDGET_S - usage.TIMEOUT_S - KILL_WAIT_S
 LOCK_PAUSE_S = 0.5
 # The folder lock of earlier versions, removed when found (decision D9).
 OLD_LOCK = "reading.lock"
 OLD_LOCK_NAME = re.compile(r"reading\.lock(?:\.stale-[0-9a-f]+)?\Z")
-# How long a killed CLI's process tree gets to go, and how much of its error output a note keeps.
-KILL_WAIT_S = 5
-DETAIL_LENGTH = 200
 # A /usage answer is a few kilobytes: past this much output, stdout and stderr together, the CLI is stopped and the
 # reading fails.
 OUTPUT_CAP_BYTES = 16 * 1024 * 1024
@@ -90,6 +95,11 @@ def usage_path(env):
 
 def lock_path(env):
     return state_dir(env) / "usage.lock"
+
+
+def failure_path(env):
+    """The last failed reading: its time and reason, reused for the cache window instead of running the CLI again."""
+    return state_dir(env) / "failure.json"
 
 
 # The CLI's own flags: a local command, no session transcript, no setting source, no MCP server.
@@ -381,6 +391,28 @@ def clear_old_locks(env):
         shutil.rmtree(entry, ignore_errors=True)
 
 
+def keep_failure(env, now, reason):
+    """Record a failed reading, so that the readings of the next cache window give it instead of running the CLI
+    again: a hung CLI then costs one time limit per window, not one per reading queued behind it."""
+    try:
+        usage.write_atomic(failure_path(env), {"written_at": int(now), "reason": reason})
+    except OSError:
+        pass
+
+
+def just_failed(env, last, now):
+    """(record, note) from a failure younger than the cache window and newer than the last stored reading, or None."""
+    failure = usage.read(failure_path(env))
+    if not usage.young(failure, now, env) or not isinstance(failure.get("reason"), str):
+        return None
+    stored = last.get("written_at") if isinstance(last, dict) else None
+    if isinstance(stored, int | float) and not isinstance(stored, bool) and stored > failure["written_at"]:
+        return None
+    reason = failure["reason"]
+    good = newest(now, last, usage.read(statusline_path(env)))
+    return (good, f"last good reading, as a reading just failed: {reason}") if good else (None, reason)
+
+
 def current(env, clock=time.time, fetch=None, sleep=time.sleep):
     """(record, note): a reading younger than the cache window, else a fresh one, else the last good one."""
     if fetch is None:
@@ -394,6 +426,9 @@ def current(env, clock=time.time, fetch=None, sleep=time.sleep):
     if usage.young(feed, now, env) and covers(feed, last, now):
         no_five_hour = feed.get("five_hour") is None and bool((last or {}).get("no_five_hour"))
         return {**feed, "no_five_hour": no_five_hour}, "cached"
+    failed = just_failed(env, last, now)
+    if failed:
+        return failed
     clear_old_locks(env)
     lock = FileLock(lock_path(env))
     # Another process is reading: its reading lands in the cache, which usage.reading() reuses once the lock is ours.
@@ -407,7 +442,12 @@ def current(env, clock=time.time, fetch=None, sleep=time.sleep):
         good = newest(clock(), usage.read(usage_path(env)), feed)
         return (good, "last good reading, as another reading is still running") if good else (None, "no reading yet")
     try:
+        failed = just_failed(env, usage.read(usage_path(env)), clock())
+        if failed:
+            return failed
         record, note = usage.reading(usage_env, clock, fetch)
+        if record is None:
+            keep_failure(env, clock(), note)
     finally:
         lock.release()
     if record is not None:
