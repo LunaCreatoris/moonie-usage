@@ -125,18 +125,12 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
 - **Writes that fail do not lose the reading.** A fresh reading that cannot be stored is still given, its note says
   so; the status line still prints its line; a state folder where the lock cannot be made gives the last good
   reading, with the reason.
-- **The lock holds an owner file** (a token and the time it was taken), and only its owner removes it. A stale lock
-  (older than `LOCK_STALE_S`, or dated more than `LOCK_AHEAD_S` ahead, as a clock set back leaves it) is taken over by
-  renaming it to a name of its own, which only one process can do, then checking that what was renamed is still
-  stale; a lock another process took over in between is put back. A lock without an owner file (one being made, or
-  an older one) is dated by its folder. Left open: a third process making a fresh lock in the microseconds a lock is
-  out and being put back; that needs three readings at once on a lock already stale.
+- **The lock** was a folder with an owner file and a stale takeover; decision D9 replaced it with an OS file lock.
 - **Readings are dated when the answer came back**, so "N s old" counts from then, not from when the CLI started.
   A reading dated in the future (clock skew, a corrupted file) is the last good one only when there is no other, and
   its age shows as 0, never negative.
 
-Undoing it means going back to `subprocess.run` with pipes, `shutil.which`, the caller's environment as is, and the
-bare `mkdir` lock of D5.
+Undoing it means going back to `subprocess.run` with pipes, `shutil.which` and the caller's environment as is.
 
 ## D8. Odd values in a report, the status line or the cache never take a view down (2026-12-22)
 
@@ -158,3 +152,31 @@ bare `mkdir` lock of D5.
   seconds in 6 digits, `Z` and `+HHMM` or `+HH` as `+HH:MM`, ASCII digits only.
 
 Undoing it means `splitlines()`, the bare `fromisoformat()`, and the views' former trust in the cache.
+
+## D9. The reading lock is an OS file lock, released by the kernel when its holder dies (2026-12-22)
+
+- **What.** One process at a time runs the CLI: `file_lock.FileLock` takes an exclusive advisory lock on
+  `usage.lock` in the state folder, polled without blocking every `LOCK_PAUSE_S` up to `LOCK_WAIT_S` (the CLI's time
+  limit and 20 s). `fcntl.flock` (`LOCK_EX | LOCK_NB`) on POSIX, `msvcrt.locking` (`LK_NBLCK` on byte 0) on Windows.
+- **Why.** The folder lock of D5 and D7 had to guess when a holder had died (its age, a clock that went back, a
+  corrupt owner file) and to take the lock over, and every round of breakers found a new race in that takeover: two
+  holders at once, or a lock left held by nobody. An OS lock belongs to the open file, so the kernel releases it the
+  moment its holder exits, even on SIGKILL: no stale lock, no takeover, nothing to race. The lock file is never
+  removed (removing it under a holder would let a third process lock a new file), and its content and date mean
+  nothing.
+- **The OS exception.** Locking a file is OS-specific by nature: `file_lock.py` holds the one implementation per OS
+  behind `try_acquire`, `acquire`, `release` and a context manager; nothing else checks the OS. The tests take the
+  lock from real concurrent processes, kill a holder (`Popen.kill`: SIGKILL on POSIX, TerminateProcess on Windows),
+  and run on every OS. Windows may free a dead holder's lock a moment after its exit, so the test polls for up to
+  5 s.
+- **Why it is safe here.** Advisory locks are unreliable on network shares, but the state folder is the platform's
+  local user cache (`MOONIE_USAGE_STATE_DIR` can move it; that is the user's call). The lock file descriptor is not
+  inheritable (PEP 446), so a helper the CLI leaves behind never holds it.
+- **What a broken lock file does.** One that cannot be opened or locked (a folder in its place, no permission, a
+  full disk) gives the reason at once, with the last good reading, on every reading; nothing waits on it.
+- **Leftovers.** `reading.lock` and `reading.lock.stale-*` folders of earlier versions are removed when a reading
+  starts; an earlier version still running at that moment would at worst run the CLI once more.
+- **After waiting**, the last good reading is chosen with the time read again, so a reading stored during the wait
+  does not count as one from the future.
+
+Undoing it means going back to the folder lock with its owner file and stale takeover of D7.

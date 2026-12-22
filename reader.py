@@ -6,8 +6,8 @@ folder, with no setting sources and no MCP servers, so that no project, hook or 
 
 A reading younger than MOONIE_USAGE_CACHE seconds (60) is reused, so several agents asking in a row run the CLI once;
 a status-line reading (statusline.py) that young is used too, when it covers the windows the plan has. Only one
-process runs the CLI at a time: the others wait for its reading. When a reading fails, the last good one is given
-instead, with its age and the reason.
+process runs the CLI at a time (an OS file lock, file_lock.py): the others wait for its reading. When a reading
+fails, the last good one is given instead, with its age and the reason.
 """
 
 from __future__ import annotations
@@ -21,20 +21,18 @@ import subprocess
 import sys
 import tempfile
 import time
-import uuid
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import usage  # noqa: E402
+from file_lock import FileLock  # noqa: E402
 from platform_dirs import user_cache_dir  # noqa: E402
 
-# A lock older than the reader's own time limit was left by a killed process.
-LOCK_STALE_S = usage.TIMEOUT_S + 20
+# How long a reading waits for another process's reading: the CLI's own time limit, and some.
+LOCK_WAIT_S = usage.TIMEOUT_S + 20
 LOCK_PAUSE_S = 0.5
-# A lock dated further ahead than this was left by a clock that has since gone back: it counts as stale too.
-LOCK_AHEAD_S = 5
-# The file inside the lock that says who took it and when.
-LOCK_OWNER = "owner"
+# The folder lock of earlier versions, removed when found (decision D9).
+OLD_LOCK = "reading.lock"
 # How long a killed CLI's process tree gets to go, and how much of its error output a note keeps.
 KILL_WAIT_S = 5
 DETAIL_LENGTH = 200
@@ -82,7 +80,7 @@ def usage_path(env):
 
 
 def lock_path(env):
-    return state_dir(env) / "reading.lock"
+    return state_dir(env) / "usage.lock"
 
 
 # The CLI's own flags: a local command, no session transcript, no setting source, no MCP server.
@@ -229,76 +227,16 @@ def newest(now, *records):
     return max(past or found, key=lambda record: record["written_at"]) if found else None
 
 
-def lock_age(path):
-    """Seconds since the lock was taken: from its owner file, else (a lock being made, or an older one) its folder."""
+def clear_old_locks(env):
+    """Remove what the folder lock of earlier versions left: `reading.lock` and its `reading.lock.stale-*` copies.
+    Harmless when another process of an earlier version still runs: at worst it runs the CLI once more."""
+    folder = state_dir(env)
     try:
-        taken = float((path / LOCK_OWNER).read_text(encoding="utf-8").split()[1])
-    except (OSError, ValueError, IndexError):
-        taken = path.stat().st_mtime
-    return time.time() - taken
-
-
-def stale(age):
-    return age > LOCK_STALE_S or age < -LOCK_AHEAD_S
-
-
-def make_lock(path):
-    """The token of a lock just made, or None when another process made it first."""
-    try:
-        path.mkdir()
-    except FileExistsError:
-        return None
-    token = uuid.uuid4().hex
-    try:
-        (path / LOCK_OWNER).write_text(f"{token} {time.time()}", encoding="utf-8")
-    except FileNotFoundError:
-        # Taken over while it was being made.
-        return None
-    return token
-
-
-def take_lock(path):
-    """The token of the lock, taken, or of one old enough (or dated ahead enough) to have been left by a killed
-    process; None while another process holds it. OSError when the state folder cannot hold a lock at all.
-
-    A takeover first renames the stale lock to a name of its own, which only one process can do, then checks that
-    what it renamed is still stale: if another process had taken the lock over in between, it is put back.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    token = make_lock(path)
-    if token is not None:
-        return token
-    try:
-        if not stale(lock_age(path)):
-            return None
-        tomb = path.with_name(f"{path.name}.stale-{uuid.uuid4().hex}")
-        os.rename(path, tomb)
+        found = [entry for entry in folder.iterdir() if entry.name.startswith(OLD_LOCK) and entry.is_dir()]
     except OSError:
-        return None
-    try:
-        kept = stale(lock_age(tomb))
-    except OSError:
-        kept = True
-    if not kept:
-        try:
-            os.rename(tomb, path)
-        except OSError:
-            shutil.rmtree(tomb, ignore_errors=True)
-        return None
-    shutil.rmtree(tomb, ignore_errors=True)
-    return make_lock(path)
-
-
-def release_lock(path, token):
-    """Remove the lock, only when it is still the one this token took."""
-    owner = path / LOCK_OWNER
-    try:
-        if owner.read_text(encoding="utf-8").split()[0] != token:
-            return
-        owner.unlink()
-        path.rmdir()
-    except (OSError, IndexError):
-        pass
+        return
+    for entry in found:
+        shutil.rmtree(entry, ignore_errors=True)
 
 
 def current(env, clock=time.time, fetch=None, sleep=time.sleep):
@@ -314,25 +252,22 @@ def current(env, clock=time.time, fetch=None, sleep=time.sleep):
     if usage.young(feed, now, env) and covers(feed, last, now):
         no_five_hour = feed.get("five_hour") is None and bool((last or {}).get("no_five_hour"))
         return {**feed, "no_five_hour": no_five_hour}, "cached"
-    lock = lock_path(env)
-    deadline = clock() + LOCK_STALE_S
-    # Another process is reading: its reading lands in the cache, which the next try reuses.
+    clear_old_locks(env)
+    lock = FileLock(lock_path(env))
+    # Another process is reading: its reading lands in the cache, which usage.reading() reuses once the lock is ours.
     try:
-        token = take_lock(lock)
-        while token is None and clock() < deadline:
-            sleep(LOCK_PAUSE_S)
-            token = take_lock(lock)
+        held = lock.acquire(LOCK_WAIT_S, clock, sleep, LOCK_PAUSE_S)
     except OSError as error:
         reason = f"the state folder cannot hold the reading lock ({error.strerror or type(error).__name__})"
-        good = newest(now, usage.read(usage_path(env)), feed)
+        good = newest(clock(), usage.read(usage_path(env)), feed)
         return (good, f"last good reading, as {reason}") if good else (None, reason)
-    if token is None:
-        good = newest(now, usage.read(usage_path(env)), feed)
+    if not held:
+        good = newest(clock(), usage.read(usage_path(env)), feed)
         return (good, "last good reading, as another reading is still running") if good else (None, "no reading yet")
     try:
         record, note = usage.reading(usage_env, clock, fetch)
     finally:
-        release_lock(lock, token)
+        lock.release()
     if record is not None:
         return record, note
     good = newest(clock(), usage.read(usage_path(env)), feed)

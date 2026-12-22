@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import os
-import threading
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -12,6 +13,9 @@ import pytest
 from conftest import NOW, limit, model_scope, report, stream
 
 import reader
+from file_lock import FileLock
+
+HERE = Path(reader.__file__).resolve().parent
 
 WEEKLY_RESET = int(NOW + 3 * 24 * 3600)
 FIVE_HOUR_RESET = int(NOW + 2 * 3600)
@@ -97,54 +101,139 @@ def test_a_reading_that_cost_something_says_so(env):
     assert note == "fresh, but the reading cost 0.01 USD (expected 0)"
 
 
+def free(env):
+    """Whether the reading lock can be taken at once (then it is released again)."""
+    other = FileLock(reader.lock_path(env))
+    if not other.try_acquire():
+        return False
+    other.release()
+    return True
+
+
+def held(env):
+    """The reading lock, held as another process would hold it."""
+    other = FileLock(reader.lock_path(env))
+    assert other.try_acquire()
+    return other
+
+
 def test_the_lock_is_released_after_a_reading_even_a_crashed_one(env):
     def boom(folder):
         raise ValueError("boom")
 
     with pytest.raises(ValueError):
         reader.current(env, lambda: NOW, boom)
-    assert not reader.lock_path(env).exists()
+    assert free(env)
     reader.current(env, lambda: NOW, failing)
-    assert not reader.lock_path(env).exists()
+    assert free(env)
 
 
 def test_a_reading_held_by_another_process_is_waited_for(env):
     store(env, NOW - 600, 10.0)
-    lock = reader.lock_path(env)
-    lock.mkdir(parents=True)
+    lock = held(env)
     pauses = []
 
     def sleep(seconds):
         # The other process finishes: its reading lands in the cache and its lock goes.
         pauses.append(seconds)
         store(env, NOW, 50.0)
-        lock.rmdir()
+        lock.release()
 
     record, note = reader.current(env, lambda: NOW, failing, sleep)
     assert pauses == [reader.LOCK_PAUSE_S]
     assert note == "cached" and record["seven_day"]["used_percentage"] == 50.0
 
 
+def moving_clock():
+    """A clock that a fake sleep moves on."""
+    now = [NOW]
+    return (lambda: now[0]), (lambda seconds: now.__setitem__(0, now[0] + seconds))
+
+
 def test_a_reading_that_never_ends_gives_the_last_good_one(env):
     store(env, NOW - 600, 12.0)
-    reader.lock_path(env).mkdir(parents=True)
-    times = iter([NOW, NOW, NOW, NOW + reader.LOCK_STALE_S + 1])
-    record, note = reader.current(env, lambda: next(times), failing, lambda seconds: None)
+    lock = held(env)
+    clock, sleep = moving_clock()
+    record, note = reader.current(env, clock, failing, sleep)
+    lock.release()
+    assert clock() >= NOW + reader.LOCK_WAIT_S
     assert record["seven_day"]["used_percentage"] == 12.0
     assert note == "last good reading, as another reading is still running"
 
 
 def test_a_reading_that_never_ends_with_nothing_stored_says_so(env):
-    reader.lock_path(env).mkdir(parents=True)
-    times = iter([NOW, NOW, NOW, NOW + reader.LOCK_STALE_S + 1])
-    assert reader.current(env, lambda: next(times), failing, lambda seconds: None) == (None, "no reading yet")
+    lock = held(env)
+    clock, sleep = moving_clock()
+    assert reader.current(env, clock, failing, sleep) == (None, "no reading yet")
+    lock.release()
 
 
-def test_a_lock_left_by_a_killed_process_is_taken_over(env):
-    lock = reader.lock_path(env)
-    lock.mkdir(parents=True)
-    old = time.time() - reader.LOCK_STALE_S - 60
-    os.utime(lock, (old, old))
+# A holder in a process of its own: it takes the lock, says so, keeps it HOLD seconds (or until killed), logs when it
+# held it, then releases.
+HOLDER = """
+import json, sys, time
+sys.path.insert(0, sys.argv[1])
+from file_lock import FileLock
+path, log, hold = sys.argv[2], sys.argv[3], float(sys.argv[4])
+lock = FileLock(path)
+while not lock.try_acquire():
+    time.sleep(0.01)
+start = time.monotonic()
+print("held", flush=True)
+time.sleep(hold)
+end = time.monotonic()
+lock.release()
+with open(log, "a", encoding="utf-8") as stream:
+    stream.write(json.dumps([start, end]) + "\\n")
+"""
+
+
+STARTED = []
+
+
+@pytest.fixture(autouse=True)
+def no_holder_left():
+    """Every holder process a test started is stopped and its pipe closed, even when the test fails."""
+    yield
+    while STARTED:
+        process = STARTED.pop()
+        process.kill()
+        process.wait(10)
+        process.stdout.close()
+
+
+def holder(env, tmp_path, hold):
+    script = tmp_path / "holder.py"
+    script.write_text(HOLDER, encoding="utf-8")
+    process = subprocess.Popen(
+        [sys.executable, str(script), str(HERE), str(reader.lock_path(env)), str(tmp_path / "held.jsonl"), str(hold)],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    STARTED.append(process)
+    return process
+
+
+def wait_free(env, seconds=5):
+    """Whether the lock becomes free within `seconds` (Windows may release a dead holder's lock a moment late)."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if free(env):
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def test_a_lock_held_by_a_killed_process_is_free_at_once(env, tmp_path):
+    reader.lock_path(env).parent.mkdir(parents=True)
+    process = holder(env, tmp_path, 60)
+    assert process.stdout.readline().strip() == "held"
+    assert not free(env)
+    # SIGKILL on POSIX, TerminateProcess on Windows: the holder gets no chance to release anything.
+    process.kill()
+    process.wait(10)
+    assert wait_free(env)
     record, note = reader.current(env, lambda: NOW, lambda folder: answer(9))
     assert note == "fresh" and record["seven_day"]["used_percentage"] == 9.0
 
@@ -424,18 +513,22 @@ def test_a_fresh_reading_that_cannot_be_stored_is_still_given(env, monkeypatch):
     assert record is not None and record["seven_day"]["used_percentage"] == 41.0
 
 
+def refuse_lock_file(env, monkeypatch, error):
+    real_open = os.open
+
+    def opener(path, *args, **kwargs):
+        if Path(path) == reader.lock_path(env):
+            raise error
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", opener)
+
+
 def test_a_state_folder_where_the_lock_cannot_be_made_gives_the_last_good_reading(env, monkeypatch):
     # Repro: the state folder became read-only (permissions, a full or read-only volume) with a good reading in it.
-    # take_lock() lets the PermissionError of mkdir escape, so current() raises instead of giving the last good one.
+    # The lock file cannot be made: current() gives the last good reading rather than raising.
     store(env, NOW - 600, 33.0)
-    real_mkdir = Path.mkdir
-
-    def mkdir(self, *args, **kwargs):
-        if self.name == reader.lock_path(env).name:
-            raise PermissionError(13, "Permission denied", str(self))
-        return real_mkdir(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "mkdir", mkdir)
+    refuse_lock_file(env, monkeypatch, PermissionError(13, "Permission denied"))
     record, note = reader.current(env, lambda: NOW, failing)
     assert record is not None and record["seven_day"]["used_percentage"] == 33.0
     assert note.startswith("last good reading")
@@ -444,48 +537,31 @@ def test_a_state_folder_where_the_lock_cannot_be_made_gives_the_last_good_readin
 # ---------------------------------------------------------------------- the lock, raced on purpose
 
 
-def test_two_processes_taking_over_one_stale_lock_never_both_hold_it(env, monkeypatch):
-    # Repro: a lock left by a killed process; A and B both find it stale. B reads its age, then A removes it and
-    # takes a fresh one, then B removes A's fresh lock and takes its own: both run the CLI at once.
+def overlaps(tmp_path):
+    spans = sorted(json.loads(line) for line in (tmp_path / "held.jsonl").read_text(encoding="utf-8").splitlines())
+    return spans, [(one, two) for one, two in zip(spans, spans[1:], strict=False) if two[0] < one[1]]
+
+
+def test_two_processes_never_hold_the_reading_lock_at_once(env, tmp_path):
+    # Was: two processes taking over one stale lock. Two real processes race for the lock; their spans of holding it
+    # never overlap.
+    reader.lock_path(env).parent.mkdir(parents=True)
+    processes = [holder(env, tmp_path, 0.3) for _ in range(2)]
+    for process in processes:
+        process.wait(30)
+    spans, crossed = overlaps(tmp_path)
+    assert len(spans) == 2 and crossed == [], spans
+
+
+def test_a_lock_file_dated_in_the_future_does_not_block_a_reading(env):
+    # Was: a lock folder dated ahead of the clock was never stale. A lock file's date means nothing to the OS lock.
     lock = reader.lock_path(env)
-    lock.mkdir(parents=True)
-    old = time.time() - reader.LOCK_STALE_S - 60
-    os.utime(lock, (old, old))
-    a_done, b_read = threading.Event(), threading.Event()
-    real_stat = Path.stat
-
-    def stat(self, *args, **kwargs):
-        found = real_stat(self, *args, **kwargs)
-        if self == lock and threading.current_thread().name == "B":
-            b_read.set()
-            a_done.wait(5)
-        return found
-
-    monkeypatch.setattr(Path, "stat", stat)
-    held = {}
-    b = threading.Thread(target=lambda: held.setdefault("B", reader.take_lock(lock)), name="B")
-    b.start()
-    assert b_read.wait(5)
-    held["A"] = reader.take_lock(lock)
-    a_done.set()
-    b.join(5)
-    assert not (held["A"] and held["B"]), "both processes hold the lock"
-
-
-def test_a_lock_dated_in_the_future_is_still_taken_over(env):
-    # Repro: a killed process left a lock whose time is ahead of this clock (the clock was set back, or the state
-    # folder sits on a share whose server clock runs ahead). Its age is negative, so it never counts as stale: every
-    # reading waits the full LOCK_STALE_S and then gives up, for ever.
-    lock = reader.lock_path(env)
-    lock.mkdir(parents=True)
+    lock.parent.mkdir(parents=True)
+    lock.write_bytes(b"")
     ahead = time.time() + 3600
     os.utime(lock, (ahead, ahead))
-    now = [NOW]
-
-    def sleep(seconds):
-        now[0] += seconds
-
-    record, note = reader.current(env, lambda: now[0], lambda folder: answer(9), sleep)
+    clock, sleep = moving_clock()
+    record, note = reader.current(env, clock, lambda folder: answer(9), sleep)
     assert note == "fresh", note
 
 
@@ -541,149 +617,79 @@ def test_a_reading_is_dated_when_the_answer_came_back(env):
     assert note == "fresh" and record["written_at"] == int(NOW + 30)
 
 
-def test_a_lock_is_only_released_by_the_one_that_took_it(env):
-    lock = reader.lock_path(env)
-    token = reader.take_lock(lock)
-    assert token
-    reader.release_lock(lock, "someone else")
-    assert lock.is_dir()
-    reader.release_lock(lock, token)
-    assert not lock.exists()
+def test_a_lock_is_only_released_by_the_one_that_holds_it(env):
+    lock = held(env)
+    someone_else = FileLock(reader.lock_path(env))
+    someone_else.release()
+    assert not free(env)
+    with pytest.raises(BlockingIOError):
+        with FileLock(reader.lock_path(env)):
+            pass
+    lock.release()
+    assert free(env)
+    with FileLock(reader.lock_path(env)):
+        assert not free(env)
+    assert free(env)
 
 
 # ---------------------------------------------------------------------- round 2: the new lock, raced on purpose
 
 
-def stale_lock(env):
-    """A lock left by a killed process: a folder, no owner file, dated long ago."""
+def test_a_lock_file_holding_garbage_does_not_block_a_reading(env):
+    # Was: an owner file holding "<token> nan" made the lock never stale. The lock file's content means nothing.
     lock = reader.lock_path(env)
-    lock.mkdir(parents=True)
-    old = time.time() - reader.LOCK_STALE_S - 60
-    os.utime(lock, (old, old))
-    return lock
-
-
-def test_a_lock_whose_owner_file_holds_nan_is_still_taken_over(env):
-    # Repro: the owner file reads "<token> nan" (a corrupted or half-written file). float("nan") parses, the age is
-    # NaN, and NaN is neither above LOCK_STALE_S nor below -LOCK_AHEAD_S: the lock is never stale, so every reading
-    # waits the full LOCK_STALE_S and gives up, for ever.
-    lock = stale_lock(env)
-    (lock / reader.LOCK_OWNER).write_text("0123abcd nan", encoding="utf-8")
-    old = time.time() - reader.LOCK_STALE_S - 60
-    os.utime(lock, (old, old))
-    now = [NOW]
-
-    def sleep(seconds):
-        now[0] += seconds
-
-    record, note = reader.current(env, lambda: now[0], lambda folder: answer(9), sleep)
+    lock.parent.mkdir(parents=True)
+    lock.write_text("0123abcd nan", encoding="utf-8")
+    clock, sleep = moving_clock()
+    record, note = reader.current(env, clock, lambda folder: answer(9), sleep)
     assert note == "fresh", note
 
 
-def test_a_lock_whose_owner_file_cannot_be_written_is_not_left_behind(env, monkeypatch):
-    # Repro: the disk is full. make_lock() makes the lock folder, then writing its owner file raises OSError
-    # (ENOSPC): current() gives the reason, but the empty lock folder stays. The next reading finds a fresh lock
-    # without an owner, dated by its folder, and waits the full LOCK_STALE_S before giving up: every reading of the
-    # next LOCK_STALE_S seconds hangs instead of saying why at once.
+@pytest.mark.parametrize("cause", ["full disk", "a folder in its place"])
+def test_a_lock_file_that_cannot_be_used_gives_the_reason_at_once_every_time(env, monkeypatch, cause):
+    # Was: a failed owner write left an empty lock folder that made the next reading wait. A lock file that cannot be
+    # opened gives the reason (and the last good reading) at once, on every reading, without waiting.
     store(env, NOW - 600, 33.0)
-    real_write = Path.write_text
-
-    def write_text(self, *args, **kwargs):
-        if self.name == reader.LOCK_OWNER:
-            raise OSError(28, "No space left on device")
-        return real_write(self, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "write_text", write_text)
-    record, note = reader.current(env, lambda: NOW, failing)
-    assert "cannot hold the reading lock" in note, note
-    waited = []
-    record, note = reader.current(env, lambda: NOW + len(waited) * reader.LOCK_PAUSE_S, failing, waited.append)
-    assert waited == [], f"the second reading waited {len(waited) * reader.LOCK_PAUSE_S:g} s on a leftover lock"
-    assert not reader.lock_path(env).exists(), "the lock folder of the failed owner write was left behind"
+    if cause == "full disk":
+        refuse_lock_file(env, monkeypatch, OSError(28, "No space left on device"))
+    else:
+        reader.lock_path(env).mkdir(parents=True)
+    for _ in range(2):
+        waited = []
+        record, note = reader.current(env, lambda: NOW, failing, waited.append)
+        assert waited == [], "a reading waited on a lock file that cannot be used"
+        assert "cannot hold the reading lock" in note, note
+        assert record["seven_day"]["used_percentage"] == 33.0
 
 
-def test_a_lock_put_back_after_its_owner_released_it_is_not_left_held(env, monkeypatch):
-    # Repro, two processes only: B reads the stale lock's age; C then takes the lock over, reads (from the cache, in
-    # milliseconds) and releases it. Order: B renames C's fresh lock away, C's release finds no owner file and does
-    # nothing, B sees the renamed lock is fresh and puts it back. Nobody holds the lock any more, yet it stands with
-    # C's owner file: every reading waits LOCK_STALE_S and gives up.
-    lock = stale_lock(env)
-    real_age = reader.lock_age
-    taken = {}
-
-    def lock_age(path):
-        if threading.current_thread().name == "C":
-            return real_age(path)
-        if path == lock and "C" not in taken:
-            found = real_age(path)
-            # C runs its whole takeover between B's stale check and B's rename.
-            c = threading.Thread(target=lambda: taken.setdefault("C", reader.take_lock(lock)), name="C")
-            c.start()
-            c.join(5)
-            return found
-        if path != lock:
-            # B renamed C's lock away; C finishes its reading now and releases.
-            reader.release_lock(lock, taken["C"])
-        return real_age(path)
-
-    monkeypatch.setattr(reader, "lock_age", lock_age)
-    assert reader.take_lock(lock) is None
-    assert taken["C"], "C did not take the lock over"
-    monkeypatch.setattr(reader, "lock_age", real_age)
-    assert reader.take_lock(lock) is not None, "a lock released by its owner was put back and blocks every reading"
+def test_a_lock_released_by_its_holder_is_free_for_the_next_process(env, tmp_path):
+    # Was: a lock put back after its owner released it stayed held. Once a real holder releases, the next one gets it.
+    reader.lock_path(env).parent.mkdir(parents=True)
+    process = holder(env, tmp_path, 0.2)
+    assert process.stdout.readline().strip() == "held"
+    assert not free(env)
+    process.wait(30)
+    assert free(env)
 
 
-@pytest.mark.parametrize("third", ["folder made", "owner written"])
-def test_a_lock_put_back_while_a_third_process_takes_it_never_has_two_holders(env, monkeypatch, third):
-    # Repro of the gap D7 leaves open, to show its effect: B reads the stale lock's age, C takes it over, B renames
-    # C's fresh lock away, and in that moment D finds no lock and makes one. B then puts C's lock back:
-    # - D's folder is still empty: the rename replaces it, D writes its owner file into C's lock, and C and D both
-    #   hold it;
-    # - D's owner file is written: the rename fails, B removes C's lock, and C and D both hold one.
-    # Two CLIs run at once, which the lock exists to prevent.
-    lock = stale_lock(env)
-    real_age = reader.lock_age
-    real_write = Path.write_text
-    taken = {}
-    d_started = threading.Event()
-    d_may_write = threading.Event()
-
-    def write_text(self, *args, **kwargs):
-        if threading.current_thread().name == "D" and self.name == reader.LOCK_OWNER and third == "folder made":
-            d_started.set()
-            d_may_write.wait(5)
-        return real_write(self, *args, **kwargs)
-
-    def lock_age(path):
-        if threading.current_thread().name in ("C", "D"):
-            return real_age(path)
-        if path == lock and "C" not in taken:
-            found = real_age(path)
-            c = threading.Thread(target=lambda: taken.setdefault("C", reader.take_lock(lock)), name="C")
-            c.start()
-            c.join(5)
-            return found
-        if path != lock:
-            d = threading.Thread(target=lambda: taken.setdefault("D", reader.take_lock(lock)), name="D")
-            d.start()
-            if third == "folder made":
-                d_started.wait(5)
-                found = real_age(path)
-                threading.Thread(target=lambda: (time.sleep(0.2), d_may_write.set())).start()
-                d_thread[0] = d
-                return found
-            d.join(5)
-        return real_age(path)
-
-    d_thread = [None]
-    monkeypatch.setattr(Path, "write_text", write_text)
-    monkeypatch.setattr(reader, "lock_age", lock_age)
-    assert reader.take_lock(lock) is None
-    if d_thread[0] is not None:
-        d_may_write.set()
-        d_thread[0].join(5)
-    assert taken.get("C") and taken.get("D") is not None, taken
-    assert not (taken["C"] and taken["D"]), "two processes hold the reading lock at once"
+@pytest.mark.parametrize("race", ["three racing", "a holder killed while two wait"])
+def test_racing_processes_never_hold_the_reading_lock_at_once(env, tmp_path, race):
+    # Was: a lock put back while a third process takes it had two holders. Three real processes race; when one is
+    # killed while holding, the two others still take turns.
+    reader.lock_path(env).parent.mkdir(parents=True)
+    victim = None
+    if race == "a holder killed while two wait":
+        victim = holder(env, tmp_path, 60)
+        assert victim.stdout.readline().strip() == "held"
+    processes = [holder(env, tmp_path, 0.3) for _ in range(2 if victim else 3)]
+    if victim is not None:
+        time.sleep(0.3)
+        victim.kill()
+        victim.wait(10)
+    for process in processes:
+        process.wait(30)
+    spans, crossed = overlaps(tmp_path)
+    assert len(spans) == len(processes) and crossed == [], spans
 
 
 # ---------------------------------------------------------------------- round 2: running the CLI
@@ -766,12 +772,11 @@ def test_a_status_line_reading_with_every_window_rejected_does_not_hide_an_older
 
 
 def test_a_reading_stored_while_waiting_for_the_lock_is_the_last_good_one(env):
-    # Repro: another process holds the lock past LOCK_STALE_S and stores its reading during the wait. current()
+    # Repro: another process holds the lock past LOCK_WAIT_S and stores its reading during the wait. current()
     # then picks the last good reading with the `now` it read before waiting: the reading stored meanwhile is dated
     # after that `now`, counts as one from the future, and loses to an older one (here, a status-line reading).
     feed(env, NOW - 600, week=41.0)
-    lock = reader.lock_path(env)
-    assert reader.take_lock(lock)
+    lock = held(env)
     clock = [NOW]
 
     def sleep(seconds):
@@ -780,5 +785,34 @@ def test_a_reading_stored_while_waiting_for_the_lock_is_the_last_good_one(env):
             store(env, clock[0], 77.0)
 
     record, note = reader.current(env, lambda: clock[0], failing, sleep)
+    lock.release()
     assert note.startswith("last good reading"), note
     assert record["seven_day"]["used_percentage"] == 77.0
+
+
+# ---------------------------------------------------------------------- the OS file lock, end to end
+
+
+def test_the_folder_lock_of_earlier_versions_is_removed(env):
+    folder = reader.state_dir(env)
+    (folder / "reading.lock").mkdir(parents=True)
+    (folder / "reading.lock" / "owner").write_text("abc 1", encoding="utf-8")
+    (folder / "reading.lock.stale-0123abcd").mkdir()
+    record, note = reader.current(env, lambda: NOW, lambda folder: answer(9))
+    assert note == "fresh", note
+    assert sorted(entry.name for entry in folder.iterdir() if entry.name.startswith("reading.lock")) == []
+
+
+def test_two_readings_started_at_once_run_the_cli_once(env, claude):
+    # Two real processes ask at the same time; the second waits for the first one's reading and reuses it.
+    claude.answer(scoped_stream(), sleep=1.0)
+    child = {**os.environ, **env}
+    readings = [
+        subprocess.Popen(
+            [sys.executable, str(HERE / "status.py")], env=child, stdout=subprocess.PIPE, stdin=subprocess.DEVNULL
+        )
+        for _ in range(2)
+    ]
+    outputs = [process.communicate(timeout=60)[0].decode("utf-8") for process in readings]
+    assert len(claude.calls()) == 1, outputs
+    assert all("seven-day: 69%" in output for output in outputs), outputs
