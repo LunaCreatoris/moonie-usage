@@ -1172,3 +1172,102 @@ def test_a_waiter_reuses_the_failure_of_the_reading_it_waited_for(env):
         lock.release()
     assert record["seven_day"]["used_percentage"] == 12.0
     assert note == "last good reading, as a reading just failed: `claude -p /usage` gave no answer within 60 s"
+
+
+# ---------------------------------------------------------------------- round 5: stop signals that still leak the CLI
+
+# A fake claude that never answers and beats a heartbeat file itself until it is killed, or until a stop file appears
+# (so a failing test does not leave it running for long). OS neutral: no process id is checked.
+BEAT_FAKE = """
+import time
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+beat, stop = here / "heartbeat", here / "stop"
+for count in range(300):
+    if stop.exists():
+        break
+    beat.write_text(str(count))
+    time.sleep(0.1)
+"""
+
+
+def beating(beat):
+    """Whether the fake claude still runs: its heartbeat moves within a second."""
+    before = beat.read_text(encoding="utf-8") if beat.exists() else None
+    time.sleep(1.0)
+    after = beat.read_text(encoding="utf-8") if beat.exists() else None
+    return before != after
+
+
+def test_a_second_stop_signal_during_the_cleanup_still_kills_the_cli(env, claude, tmp_path, monkeypatch):
+    # Repro: a closed terminal sends SIGHUP twice (the kernel to the foreground group, then the shell to its jobs),
+    # and an impatient user presses Esc or Ctrl-Break twice. The first signal raises Stopped and the cleanup starts
+    # killing the CLI's tree, but the handler is still armed: the second signal raises Stopped again inside the
+    # cleanup, before the kill is sent, and the CLI, in a session of its own, keeps running for good.
+    import signal
+
+    (claude.folder / "fake_claude.py").write_text(BEAT_FAKE, encoding="utf-8")
+    beat = claude.folder / "heartbeat"
+    number = reader.STOP_SIGNALS[0]
+    real_wait, real_kill = reader.wait_for, reader.kill_tree
+    second = []
+
+    def wait_then_stop(process, out, err, timeout):
+        deadline = time.monotonic() + 20
+        while not beat.exists():
+            assert time.monotonic() < deadline, "the fake claude never started"
+            time.sleep(0.05)
+        signal.raise_signal(number)
+        return real_wait(process, out, err, timeout)
+
+    def kill_after_a_second_signal(process):
+        if not second:
+            second.append(number)
+            signal.raise_signal(number)
+        real_kill(process)
+
+    monkeypatch.setattr(reader, "wait_for", wait_then_stop)
+    monkeypatch.setattr(reader, "kill_tree", kill_after_a_second_signal)
+    seen = []
+    before = signal.signal(number, lambda found, frame: seen.append(found))
+    try:
+        with pytest.raises(RuntimeError, match="stopped by SIG"):
+            reader.run_cli(tmp_path / "work", env, timeout=20)
+        time.sleep(0.5)
+        assert not beating(beat), "the claude CLI still runs after a second stop signal during the cleanup"
+    finally:
+        signal.signal(number, before)
+        (claude.folder / "stop").write_text("", encoding="utf-8")
+
+
+def test_a_stop_signal_while_the_cli_starts_still_kills_it(env, claude, tmp_path, monkeypatch):
+    # Repro: the handlers are set before the CLI starts, but the process is only known to the cleanup once Popen has
+    # returned. A stop signal landing while Popen runs (Python runs the handler once fork and exec return, inside
+    # Popen) raises Stopped out of Popen: the CLI is running, nothing holds it, and nothing kills it.
+    import signal
+
+    (claude.folder / "fake_claude.py").write_text(BEAT_FAKE, encoding="utf-8")
+    beat = claude.folder / "heartbeat"
+    number = reader.STOP_SIGNALS[0]
+    real_popen = subprocess.Popen
+    fired = []
+
+    class SignalledPopen(real_popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if not fired:
+                fired.append(number)
+                signal.raise_signal(number)
+
+    monkeypatch.setattr(reader.subprocess, "Popen", SignalledPopen)
+    seen = []
+    before = signal.signal(number, lambda found, frame: seen.append(found))
+    try:
+        with pytest.raises(RuntimeError, match="stopped by SIG"):
+            reader.run_cli(tmp_path / "work", env, timeout=20)
+        time.sleep(2.0)
+        assert not beating(beat), "the claude CLI still runs after a stop signal landed while it started"
+    finally:
+        signal.signal(number, before)
+        (claude.folder / "stop").write_text("", encoding="utf-8")
