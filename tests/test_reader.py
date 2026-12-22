@@ -739,3 +739,46 @@ def test_a_path_entry_starting_with_a_tilde_names_the_home_folder(env, claude, t
     env["PATH"] = os.path.join("~", claude.folder.name)
     found = reader.find_claude(env)
     assert found is not None and Path(found).parent.resolve() == claude.folder.resolve()
+
+
+# ---------------------------------------------------------------------- round 2: which reading is the last good one
+
+
+def test_a_status_line_reading_with_every_window_rejected_does_not_hide_an_older_good_one(env):
+    # Repro: the status line sends reset times in milliseconds. Since D8 it still writes a reading, holding only
+    # `rejected` and no window. When /usage then fails, newest() picks it, being newer, over the CLI reading of ten
+    # minutes ago that holds real numbers: the "last good reading" shows every window as unknown.
+    store(env, NOW - 600, 33.0)
+    reader.usage.write_atomic(
+        reader.statusline_path(env),
+        {
+            "five_hour": None,
+            "seven_day": None,
+            "rows": [],
+            "rejected": ["five_hour: reset time out of range", "seven_day: reset time out of range"],
+            "source": "statusline",
+            "written_at": int(NOW - 30),
+        },
+    )
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert note.startswith("last good reading"), note
+    assert record["seven_day"] is not None and record["seven_day"]["used_percentage"] == 33.0
+
+
+def test_a_reading_stored_while_waiting_for_the_lock_is_the_last_good_one(env):
+    # Repro: another process holds the lock past LOCK_STALE_S and stores its reading during the wait. current()
+    # then picks the last good reading with the `now` it read before waiting: the reading stored meanwhile is dated
+    # after that `now`, counts as one from the future, and loses to an older one (here, a status-line reading).
+    feed(env, NOW - 600, week=41.0)
+    lock = reader.lock_path(env)
+    assert reader.take_lock(lock)
+    clock = [NOW]
+
+    def sleep(seconds):
+        clock[0] += seconds
+        if clock[0] == NOW + 40:
+            store(env, clock[0], 77.0)
+
+    record, note = reader.current(env, lambda: clock[0], failing, sleep)
+    assert note.startswith("last good reading"), note
+    assert record["seven_day"]["used_percentage"] == 77.0
