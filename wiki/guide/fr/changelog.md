@@ -173,6 +173,10 @@ l'époque.
   et l'état dit pourquoi.
 - Des données de transcription abîmées, réécrites, disparues ou démesurées n'ouvrent plus le garde-fou et ne faussent
   plus le décompte : elles sont relues, ou donnent `unknown` au lieu de 0.
+- Avec la portée `repo`, le décompte d'un dépôt inclut ses sous-dossiers et ses worktrees, quel que soit le dossier du
+  dépôt depuis lequel vous travaillez.
+- Les renouvellements après chaque outil ne s'empilent plus : un seul lit les transcriptions, et les autres reprennent
+  son résultat.
 
 ## 0.1.0 - 2026-11-02 {#v0-1-0}
 
@@ -184,7 +188,12 @@ l'époque.
 - Un garde-fou d'usage : les nouveaux agents sont refusés à 95 % de la limite de session ou de la fenêtre
   hebdomadaire, avec un avertissement à 70 % et quand l'état est inconnu ; les agents en cours sont invités une fois à
   conclure à l'arrêt. `#usage-bypass` et `LUNA_USAGE_BYPASS=1` ouvrent le garde-fou.
-- Des sessions de 12 heures alignées sur la remise à zéro hebdomadaire, avec une limite de session qui s'ajuste à ce
-  qui reste de la semaine, ou une limite fixe avec `LUNA_USAGE_SESSION_LIMIT`.
+- Des sessions de 12 heures alignées sur la remise à zéro hebdomadaire, si bien qu'une semaine compte exactement 14
+  sessions et que la dernière se termine à la remise à zéro. Pour faire commencer les sessions à des heures locales
+  fixes, réglez `LUNA_USAGE_SESSION_ANCHORS`, par exemple `0,12`.
+- Une limite de session qui s'ajuste à ce qui reste de la semaine, ou une limite fixe avec `LUNA_USAGE_SESSION_LIMIT`.
+  `LUNA_USAGE_SESSION_FALLBACK` fixe la limite utilisée tant que la limite ajustée ne peut pas être calculée, et
+  `LUNA_USAGE_WEEK_TOKENS` les jetons d'une semaine entière, utilisés tant que le décompte local ne peut pas la mesurer.
+- Les jetons dépensés depuis le début de la fenêtre hebdomadaire sont aussi comptés, sur l'ensemble des dépôts.
 - À l'arrêt, un message à l'orchestrateur est signalé au lieu d'être refusé, pour qu'un rapport de fin ou une note de
   reprise lui parvienne quand même.
