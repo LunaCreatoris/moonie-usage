@@ -260,14 +260,15 @@ def test_a_lock_held_by_a_killed_process_is_free_at_once(env, tmp_path):
 # ------------------------------------------------------------------ status-line reading
 
 
-def test_a_young_status_line_reading_is_used_instead_of_the_cli(env):
+def test_a_young_status_line_reading_does_not_stand_in_for_the_cli(env):
+    # The status line is a fallback only: the CLI still runs, so its scoped rows and extra usage always show.
     store(env, NOW - 600)
-    feed(env, NOW - 5, 41.0)
-    record, note = reader.current(env, lambda: NOW, failing)
-    assert note == "cached"
-    assert record["source"] == "statusline" and record["seven_day"]["used_percentage"] == 41.0
-    # The last /usage reading said the plan has no five-hour window.
-    assert record["no_five_hour"] is True
+    feed(env, NOW - 5, 41.0, five_hour=20.0)
+    calls = []
+    record, note = reader.current(env, lambda: NOW, lambda folder: calls.append(folder) or answer(30))
+    assert calls, "the CLI should run although the status-line reading is young"
+    assert note == "fresh" and record["seven_day"]["used_percentage"] == 30.0
+    assert record.get("source") != "statusline"
 
 
 def test_an_old_status_line_reading_is_not_used(env):
@@ -276,21 +277,12 @@ def test_an_old_status_line_reading_is_not_used(env):
     assert note == "fresh" and record["seven_day"]["used_percentage"] == 30.0
 
 
-def test_a_status_line_reading_without_the_five_hours_needs_the_cli_unless_the_plan_has_none(env):
-    feed(env, NOW - 5, 41.0)
-    # No /usage reading yet: nothing says the plan lacks a five-hour window.
-    record, note = reader.current(env, lambda: NOW, lambda folder: answer(30))
-    assert note == "fresh"
-    store(env, NOW - 600, no_five_hour=False)
-    record, note = reader.current(env, lambda: NOW, lambda folder: answer(31))
-    assert note == "fresh" and record["seven_day"]["used_percentage"] == 31.0
-
-
-def test_a_status_line_reading_with_both_windows_covers_any_plan(env):
-    feed(env, NOW - 5, 41.0, five_hour=20.0)
+def test_a_status_line_reading_older_than_the_last_cli_reading_is_not_the_fallback(env):
+    store(env, NOW - 300, 28.0)
+    feed(env, NOW - 900, 41.0, five_hour=20.0)
     record, note = reader.current(env, lambda: NOW, failing)
-    assert note == "cached" and record["five_hour"]["used_percentage"] == 20.0
-    assert record["no_five_hour"] is False
+    assert note.startswith("last good reading, as this one failed"), note
+    assert record.get("source") != "statusline" and record["seven_day"]["used_percentage"] == 28.0
 
 
 def test_a_young_cli_reading_wins_over_a_status_line_reading(env):
@@ -401,10 +393,11 @@ def test_a_cli_that_prints_garbage_fails_loudly(env, claude):
 # ------------------------------------------------------------- breaker: stale or odd state files
 
 
-def test_a_young_status_line_reading_whose_windows_have_reset_does_not_cover_the_plan(env):
+def test_a_status_line_reading_whose_windows_have_reset_is_not_the_fallback(env):
     # Reproduction: the status line wrote both windows 5 s ago with reset times already past (Claude Code sends the
-    # last values it saw); covers() only checks the windows are present, so current() returns that reading, which
-    # every view shows as unknown, instead of running the CLI.
+    # last values it saw). When the CLI fails, that reading, newer but showing only unknowns, must not hide the last
+    # CLI reading with real numbers.
+    store(env, NOW - 600, 33.0)
     record = {
         "five_hour": {"used_percentage": 10.0, "resets_at": int(NOW - 3600)},
         "seven_day": {"used_percentage": 20.0, "resets_at": int(NOW - 60)},
@@ -413,10 +406,9 @@ def test_a_young_status_line_reading_whose_windows_have_reset_does_not_cover_the
         "written_at": int(NOW - 5),
     }
     reader.usage.write_atomic(reader.statusline_path(env), record)
-    calls = []
-    found, note = reader.current(env, lambda: NOW, lambda folder: calls.append(folder) or answer(30))
-    assert calls, "the CLI should run when the status-line windows are past their reset"
-    assert note == "fresh" and found["seven_day"]["used_percentage"] == 30.0
+    found, note = reader.current(env, lambda: NOW, failing)
+    assert note.startswith("last good reading"), note
+    assert found.get("source") != "statusline" and found["seven_day"]["used_percentage"] == 33.0
 
 
 def test_a_reading_from_the_future_is_not_the_last_good_one(env):

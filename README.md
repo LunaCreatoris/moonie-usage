@@ -62,9 +62,9 @@ reading: cached, 12 s old, from claude /usage
 
 Claude Code passes its status-line command the five-hour and weekly windows of the plan (`rate_limits`). The plugin's
 `statusline.py` can be that command: it prints a short line such as `5h 23% · 7d 41%`, and keeps those two windows
-in the plugin's state folder. While that reading is younger than `MOONIE_USAGE_CACHE` seconds and holds the plan's
-windows, the view uses it instead of running the CLI, and says so. It carries no model-scoped limit and no extra usage:
-only a `/usage` reading shows those.
+in the plugin's state folder. That reading is a fallback only: the view always reads `/usage` (or reuses its recent
+reading), and uses the status-line figures only when a `/usage` reading fails and they are newer than the last good
+one, and then says so. They carry no model-scoped limit and no extra usage, so only a `/usage` reading shows those.
 
 The plugin never edits your settings. To use it, add this by hand to your Claude Code settings
 (`settings.json` in your Claude Code configuration folder), with the path of a clone of this repository: the installed

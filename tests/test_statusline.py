@@ -105,20 +105,25 @@ def test_an_old_python_prints_unknown_and_writes_nothing(env):
     assert not reader.statusline_path(env).exists()
 
 
-def test_a_fresh_status_line_reading_feeds_the_usage_view(env):
+def test_a_status_line_reading_is_the_usage_view_fallback_when_the_cli_fails(env):
+    # A fallback only: the CLI runs first, and its failure brings the status-line figures, said to come from there.
     feed(env, payload())
+    calls = []
 
-    def no_cli(folder):
-        raise AssertionError("the CLI must not run while the status line reading is fresh")
+    def failing(folder):
+        calls.append(folder)
+        raise RuntimeError("`claude` is not on the PATH")
 
     out = io.StringIO()
-    status.main(["--markdown"], env=env, now=NOW + 5, stdout=out, fetch=no_cli)
+    status.main(["--markdown"], env=env, now=NOW + 5, stdout=out, fetch=failing)
     lines = out.getvalue().splitlines()
-    assert lines[2].startswith("**Session** ") and lines[2].endswith(" 24%  ")
+    assert calls, "the CLI must run even while the status-line reading is fresh"
+    assert lines[2].startswith("last good reading, as this one failed"), lines
+    assert lines[4].startswith("**Session** ") and lines[4].endswith(" 24%  "), lines
     assert lines[-1] == "*Source: status line*"
     out = io.StringIO()
-    status.main([], env=env, now=NOW + 5, stdout=out, fetch=no_cli)
-    assert out.getvalue().splitlines()[-1] == "reading: cached, 5 s old, from the status line"
+    status.main([], env=env, now=NOW + 5, stdout=out, fetch=failing)
+    assert out.getvalue().splitlines()[-1].endswith(", 5 s old, from the status line")
 
 
 def test_a_real_process_reads_stdin_and_exits_zero(env):

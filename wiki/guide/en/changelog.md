@@ -29,10 +29,10 @@ command and setting names of that time.
 - **The reading no longer needs Node.js, npm or the Agent SDK**: it runs your own Claude Code, so the plugin
   installs nothing more and takes a few seconds to read. You can uninstall Node.js if nothing else uses it. The view
   no longer shows your plan's name, which this way of reading does not give.
-- **Weekly limits kept for one model are shown**, each named after its model, along with your extra usage when it is
-  turned on.
-- **The plugin can be your status line**: it shows a short usage line under your prompt, and the usage view reuses
-  those figures while they are recent. Add it by hand to your settings, as the guide shows.
+- **Weekly limits kept for one model or surface are shown**, each named after its model or surface, along with your
+  extra usage when it is turned on.
+- **The plugin can be your status line**: it shows a short usage line under your prompt, and the usage view falls
+  back on those figures when a reading fails and they are newer. Add it by hand to your settings, as the guide shows.
 - The view says where its reading comes from: `/usage` or the status line.
 
 ### Fixed {#unreleased-fixed}

@@ -93,13 +93,16 @@ Claude Code passes its status-line command the documented `rate_limits.five_hour
 its input, to `statusline.json` in the state folder with the time it wrote them, and prints `5h 23% · 7d 41%`. The
 plugin never edits a setting: the README and the guide show the snippet to add.
 
-The reader takes it in place of running the CLI while it is younger than `MOONIE_USAGE_CACHE` seconds and covers the
-plan: a weekly window, and a five-hour one unless the last `/usage` reading said the plan has none (an absent
-`five_hour` may just mean it was dropped). A young `/usage` reading still comes first. It carries no scoped row and
-no extra usage: the view then shows the two windows only, and says its source is the status line, rather than mixing
-in older scoped figures. When a CLI reading fails, the newest good reading of either kind is given. The freshness is
-the time the status line last ran, not the time of the figures, which Claude Code updates with each response.
-Undoing it means deleting `statusline.py` and its test, and the status-line branch of `reader.current`.
+The status-line reading is a **fallback only**. The usage view always uses the CLI reading (a young one from the
+cache, else a fresh one); a status-line reading is given only when the CLI reading fails and the status-line reading
+is newer than the last good CLI reading (`newest()`, which also prefers a reading with numbers). It carries no scoped
+row and no extra usage, so letting it stand in for the CLI hid those rows for as long as the status line kept
+running; as a fallback, the view shows its two windows only and says its source is the status line, rather than
+mixing in older scoped figures. The freshness is the time the status line last ran, not the time of the figures,
+which Claude Code updates with each response. It used to stand in for the CLI while it was younger than
+`MOONIE_USAGE_CACHE` and held the plan's windows (`covers()`); that hid the scoped rows and the extra usage whenever
+the status line ran, and took more code to get right, so it went. Undoing it means deleting `statusline.py` and its
+test, and the status-line reading of `reader.current`.
 
 ## D7. The CLI child process, the reading lock and the state folder fail safe (2026-12-22)
 
@@ -228,8 +231,9 @@ unbounded output.
   local time) is kept as unknown, with its reason in `rejected`, which both views print; the other rows stay. The
   status line does the same, so a reset time sent in milliseconds is named rather than shown, and a reading holding
   only such windows is still written, so the views say why. `-0.0` is stored and shown as `0`.
-- **The views check the cache again** (`usage.live`): a cached NaN, Infinity, out-of-range percent or reset time
-  shows as unknown rather than raising. A status-line reading whose windows have reset no longer covers the plan.
+- **The views check the cache again** (`usage.live`): a cached NaN, Infinity, out-of-range percent or reset time shows
+  as unknown rather than raising. A status-line reading whose windows have reset is never the fallback over one with
+  numbers.
 - **Names are put on one line and escaped.** A scope's display name and an unknown kind have their control, format
   and line-separator characters turned to spaces (`usage.clean`), and the markdown view escapes the characters that
   mean something inside a line (backslash, backtick, `*`, `[`, `]`, `<`, `>`, `|`, `~`, `&`, and `_` outside a word).

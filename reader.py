@@ -4,11 +4,11 @@ The reading runs `claude -p /usage --output-format stream-json --verbose`: Claud
 with the login Claude Code already has, so no model request and no token spent. It runs in the plugin's state
 folder, with no setting sources and no MCP servers, so that no project, hook or server of the user's is loaded.
 
-A reading younger than MOONIE_USAGE_CACHE seconds (60) is reused, so several agents asking in a row run the CLI once;
-a status-line reading (statusline.py) that young is used too, when it covers the windows the plan has. Only one
-process runs the CLI at a time (an OS file lock, file_lock.py): the others wait for its reading, within a budget
-that keeps a reading under the Bash tool's time limit. When a reading fails, the last good one is given instead, with
-its age and the reason, and that failure is reused for the cache window rather than running the CLI again.
+A reading younger than MOONIE_USAGE_CACHE seconds (60) is reused, so several agents asking in a row run the CLI once.
+Only one process runs the CLI at a time (an OS file lock, file_lock.py): the others wait for its reading, within a
+budget that keeps a reading under the Bash tool's time limit. When a reading fails, the last good one is given
+instead, with its age and the reason: the last CLI reading, or a status-line reading (statusline.py) when that one
+is newer. That failure is reused for the cache window rather than running the CLI again.
 """
 
 from __future__ import annotations
@@ -416,14 +416,6 @@ def statusline_path(env):
     return state_dir(env) / "statusline.json"
 
 
-def covers(feed, last, now):
-    """Whether a status-line reading holds the windows the plan has, still running: the week, and the five hours
-    unless the last /usage reading said the plan has none. A window past its reset time covers nothing."""
-    if not isinstance(feed, dict) or usage.live(feed.get("seven_day"), now) is None:
-        return False
-    return usage.live(feed.get("five_hour"), now) is not None or bool((last or {}).get("no_five_hour"))
-
-
 def has_numbers(record, now):
     """Whether a reading holds at least one window the views show (usage.live): one whose windows were all rejected,
     out of range or past their reset shows nothing."""
@@ -484,12 +476,9 @@ def current(env, clock=time.time, fetch=None, sleep=time.sleep, monotonic=time.m
     last = usage.read(usage_path(env))
     if usage.young(last, clock(), env):
         return last, "cached"
+    # The status-line reading is only a fallback: it is given when the CLI reading fails and it is the newer one.
     feed = usage.read(statusline_path(env))
-    now = clock()
-    if usage.young(feed, now, env) and covers(feed, last, now):
-        no_five_hour = feed.get("five_hour") is None and bool((last or {}).get("no_five_hour"))
-        return {**feed, "no_five_hour": no_five_hour}, "cached"
-    failed = just_failed(env, last, now)
+    failed = just_failed(env, last, clock())
     if failed:
         return failed
     lock = FileLock(lock_path(env))

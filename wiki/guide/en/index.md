@@ -48,9 +48,9 @@ and red at 95%. That is only a colour: nothing is blocked.
 
 - A reading younger than a minute is reused, so several agents asking in a row only read once. An older one is
   renewed first, which takes a few seconds.
-- When a renewal fails, the view gives the last good reading, with its age and the reason. With none, it says
-  `unknown` and why: for instance Claude Code cannot be found, or it is not signed in with a claude.ai account that
-  shows the plan.
+- When a renewal fails, the view gives the last good reading, with its age and the reason: the last `/usage`
+  reading, or the status line's figures when they are newer (see below). With none, it says `unknown` and why: for
+  instance Claude Code cannot be found, or it is not signed in with a claude.ai account that shows the plan.
 - If Claude Code ever reports the usage in a form this version does not expect, the view says so rather than showing
   a wrong figure.
 - With a Python older than 3.10, the view says `unknown` with that reason rather than failing.
@@ -63,8 +63,10 @@ and red at 95%. That is only a colour: nothing is blocked.
 ### Status line {#status-line}
 
 Optionally, the plugin can also be your Claude Code status line. It then shows a short line such as
-`5h 23% · 7d 41%` under your prompt, and the usage view reuses those figures while they are recent rather than reading
-again. The status line carries no model limit and no extra usage: the view shows those only from a `/usage` reading.
+`5h 23% · 7d 41%` under your prompt. The usage view still reads `/usage` (or reuses its reading of the last minute),
+and uses the status line's figures only as a fallback: when a `/usage` reading fails and those figures are newer than
+the last good one. The status line carries no model or surface limit and no extra usage: the view shows those only
+from a `/usage` reading.
 
 The plugin never changes your settings. To turn this on, add these lines yourself to the `settings.json` of your
 Claude Code configuration, with the folder where you cloned the plugin (on Windows, write `py -3` in place of
