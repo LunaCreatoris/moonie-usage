@@ -83,10 +83,12 @@ def label_of(row, text):
 
 
 def report(record, note, now, env):
-    if record is None:
-        return [f"usage: unknown ({note})"]
     import usage
 
+    # A note may quote the server (a reset time, an error's text): on one line.
+    note = usage.clean(note)
+    if record is None:
+        return [f"usage: unknown ({note})"]
     return usage.describe(record, now, note)
 
 
@@ -98,11 +100,13 @@ def markdown_report(record, note, now, env):
     colon = text["colon"]
     lines = [f"## {text['title']}", ""]
     # Diagnostics stay in English, and only appear when something needs a look.
+    # A note may quote the server (a reset time, an error's text): on one line and escaped, like a name.
     if record is None or note not in ("cached", "fresh"):
-        lines += [note, ""]
+        lines += [escape(note), ""]
     ignored = (record or {}).get("ignored_kinds")
     if isinstance(ignored, list) and ignored:
-        lines += [f"limit kinds this version does not know, left out: {', '.join(map(escape, ignored))}", ""]
+        names = ", ".join(escape(name) or escape(usage.unnamed(name)) for name in ignored)
+        lines += [f"limit kinds this version does not know, left out: {names}", ""]
     rejected = (record or {}).get("rejected")
     if isinstance(rejected, list) and rejected:
         lines += [f"shown as unknown: {'; '.join(map(escape, rejected))}", ""]

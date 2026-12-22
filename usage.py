@@ -100,7 +100,7 @@ def parse_stream(text: str) -> dict:
         elif message.get("type") == "result":
             if message.get("is_error") is True:
                 detail = message.get("result") if isinstance(message.get("result"), str) else message.get("subtype")
-                raise RuntimeError(f"/usage ended with an error: {str(detail)[:200]}")
+                raise RuntimeError(f"/usage ended with an error: {clean(detail)[:200]}")
             cost = message.get("total_cost_usd")
     if not found:
         raise RuntimeError(NO_REPORT)
@@ -111,9 +111,11 @@ def parse_stream(text: str) -> dict:
 
 
 # An ISO 8601 date and time, split so that it can be rewritten in the one form Python 3.10's fromisoformat() reads:
-# fractional seconds in 6 digits, the offset as +HH:MM.
+# fractional seconds in 6 digits, the offset as +HH:MM. A fraction is only taken after the seconds: one after the
+# minutes or the hours ("14:00.5Z") is refused, since Python versions read it differently.
 ISO_TIME = re.compile(
-    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)(?:[.,]([0-9]+))?"
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]([0-9]{2}:[0-9]{2}(?::[0-9]{2})?)"
+    r"(?:(?<=[0-9]{2}:[0-9]{2}:[0-9]{2})[.,]([0-9]+))?"
     r"([Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?\Z"
 )
 
@@ -126,10 +128,10 @@ def epoch(value: object) -> int | None:
         raise ShapeError("a resets_at is not a time")
     match = ISO_TIME.match(value)
     if match is None:
-        raise ShapeError(f"a resets_at is not an ISO 8601 time: {value[:40]}")
+        raise ShapeError(f"a resets_at is not an ISO 8601 time: {clean(value)[:40]}")
     day, time_of_day, fraction, offset = match.groups()
     if offset is None:
-        raise ShapeError(f"a resets_at has no time zone: {value[:40]}")
+        raise ShapeError(f"a resets_at has no time zone: {clean(value)[:40]}")
     if offset in ("Z", "z"):
         offset = "+00:00"
     else:
@@ -139,7 +141,7 @@ def epoch(value: object) -> int | None:
     try:
         stamp = datetime.fromisoformat(text)
     except ValueError as error:
-        raise ShapeError(f"a resets_at is not an ISO 8601 time: {value[:40]}") from error
+        raise ShapeError(f"a resets_at is not an ISO 8601 time: {clean(value)[:40]}") from error
     return int(stamp.timestamp())
 
 
@@ -165,6 +167,11 @@ def clean(text: object) -> str:
     and runs of spaces one."""
     kept = "".join(" " if unicodedata.category(char) in ("Cc", "Cf", "Zl", "Zp") else char for char in str(text))
     return " ".join(kept.split())
+
+
+def unnamed(text: object) -> str:
+    """A placeholder for a name that cleans to nothing (only invisible characters): its escaped form."""
+    return ascii(str(text))[:MAX_NAME_LENGTH] if str(text) else "unnamed"
 
 
 def scope_name(scope: object) -> tuple[str, str]:
@@ -228,7 +235,7 @@ def record_from_report(report: object, now: float) -> dict:
             raise ShapeError("a usage row is not the documented shape")
         kind = row["kind"]
         if kind not in KINDS and kind != SCOPED:
-            name = clean(kind)[:MAX_NAME_LENGTH]
+            name = clean(kind)[:MAX_NAME_LENGTH] or unnamed(kind)
             if name not in record["ignored_kinds"]:
                 record["ignored_kinds"].append(name)
             continue
@@ -400,7 +407,8 @@ def describe(record: dict | None, now: float, note: str) -> list[str]:
         lines.append(f"extra usage: {extra_text(extra, 'unknown', 'no cap of its own')}")
     ignored = record.get("ignored_kinds")
     if isinstance(ignored, list) and ignored:
-        lines.append(f"ignored: limit kinds this version does not know ({', '.join(map(clean, ignored))})")
+        names = ", ".join(clean(name) or unnamed(name) for name in ignored)
+        lines.append(f"ignored: limit kinds this version does not know ({names})")
     rejected = record.get("rejected")
     if isinstance(rejected, list) and rejected:
         lines.append(f"shown as unknown: {'; '.join(map(clean, rejected))}")

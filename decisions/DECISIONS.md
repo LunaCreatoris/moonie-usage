@@ -164,8 +164,14 @@ unbounded output.
 - **Names are put on one line and escaped.** A scope's display name and an unknown kind have their control, format
   and line-separator characters turned to spaces (`usage.clean`), and the markdown view escapes the characters that
   mean something inside a line (backslash, backtick, `*`, `[`, `]`, `<`, `>`, `|`, `~`, and `_` outside a word).
+- **Notes that quote the server are cleaned too.** A bad `resets_at` (40 characters) and an error result's text
+  (200) are put on one line where they are quoted; the plain view puts every note on one line, and the markdown view
+  escapes it like a name, so the backticks of the plugin's own notes now show as themselves.
+- **An unknown kind that cleans to nothing** (only invisible characters) is named by its escaped form
+  (`ascii()`, so `'\u200b'`), or `unnamed` when empty, never by an empty name.
 - **Reset times are rewritten before parsing** into the one form Python 3.10's `fromisoformat()` reads: fractional
-  seconds in 6 digits, `Z` and `+HHMM` or `+HH` as `+HH:MM`, ASCII digits only.
+  seconds in 6 digits, `Z` and `+HHMM` or `+HH` as `+HH:MM`, ASCII digits only. A fraction is taken only after the seconds: one
+  after the minutes or the hours (`14:00.5Z`) is refused, as Python 3.11 reads it as seconds and 3.10 not at all.
 
 Undoing it means `splitlines()`, the bare `fromisoformat()`, and the views' former trust in the cache.
 

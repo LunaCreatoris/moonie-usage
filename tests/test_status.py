@@ -173,7 +173,8 @@ def test_the_bars_turn_yellow_then_red_and_stop_at_full():
 
 
 def test_the_markdown_view_says_why_a_reading_is_missing(env):
-    assert markdown(env) == ["## Usage", "", "`claude` is not on the PATH", "", "**Week:** unknown"]
+    # The note is escaped like a name, as it may quote the server: its backticks show as themselves.
+    assert markdown(env) == ["## Usage", "", "\\`claude\\` is not on the PATH", "", "**Week:** unknown"]
 
 
 def test_a_crash_still_prints_a_line_and_exits_zero(env, monkeypatch):

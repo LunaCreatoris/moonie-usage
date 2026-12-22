@@ -337,3 +337,14 @@ def test_a_fraction_without_seconds_is_not_read_as_a_fraction_of_a_second():
     except usage.ShapeError:
         return
     assert found == int(datetime.fromisoformat("2030-01-18T14:00:30+00:00").timestamp())
+
+
+@pytest.mark.parametrize("value", ["2030-01-18T14:00.5Z", "2030-01-18T14,5Z", "2030-01-18T14.5+01:00"])
+def test_a_fraction_of_a_minute_or_an_hour_is_refused_on_every_python(value):
+    with pytest.raises(usage.ShapeError):
+        usage.epoch(value)
+
+
+def test_an_unknown_kind_that_cleans_to_nothing_is_named_by_its_escaped_form():
+    found = usage.record_from_report(report([limit("weekly_all", 10), limit("​‍", 5)]), NOW)
+    assert found["ignored_kinds"] == ["'\\u200b\\u200d'"]
