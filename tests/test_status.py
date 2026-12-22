@@ -11,11 +11,12 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-from conftest import NOW
+from conftest import NOW, limit, model_scope, report
 
 import config
 import reader
 import status
+import usage
 
 HERE = Path(__file__).resolve().parents[1]
 LOCALES = sorted(
@@ -347,3 +348,89 @@ def test_the_plugin_manifest_pins_its_version():
     manifest = json.loads((HERE / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
     assert manifest["name"] == "moonie-usage"
     assert manifest["version"].count(".") == 2
+
+
+# ------------------------------------------------------------- breaker: odd numbers and names
+
+
+def store_rows(env, rows):
+    """A record holding exactly these rows, written as the cache."""
+    week = next((row for row in rows if row["kind"] == "weekly_all"), None)
+    record = {
+        "seven_day": None if week is None else {k: week[k] for k in ("used_percentage", "resets_at")},
+        "five_hour": None,
+        "rows": rows,
+        "no_five_hour": True,
+        "extra_usage": None,
+        "ignored_kinds": [],
+        "source": "cli",
+        "written_at": int(NOW) - 12,
+    }
+    reader.usage.write_atomic(reader.usage_path(env), record)
+
+
+def test_a_huge_percent_from_the_server_does_not_take_the_markdown_view_down(env):
+    # Reproduction: percent 1e308 passes percent_of (finite, >= 0); bar() computes 1e308 * 15 = inf and round(inf)
+    # raises OverflowError, so the whole view becomes "usage: unknown (cannot convert float infinity to integer)".
+    week = usage_record(env, [limit("weekly_all", 1e308)])
+    assert week is not None
+    lines = markdown(env)
+    assert not lines[0].startswith("usage: unknown"), lines
+    assert lines[0] == "## Usage"
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_a_cached_percent_that_is_not_finite_does_not_take_the_markdown_view_down(env, bad):
+    # Reproduction: a corrupted cache holds NaN or Infinity (json reads both); usage.live() checks the type only,
+    # so bar() hits round(nan) / round(inf) and the whole view becomes "usage: unknown (cannot convert ...)".
+    store_rows(env, [{"kind": "weekly_all", "used_percentage": bad, "resets_at": WEEKLY_RESET}])
+    lines = markdown(env)
+    assert lines[0] == "## Usage", lines
+    assert "**Week:** unknown" in lines
+
+
+def test_a_negative_zero_percent_is_not_shown_with_a_minus_sign(env):
+    # Reproduction: percent -0.0 passes percent_of (-0.0 < 0 is false) and formats as "-0%" in both views.
+    usage_record(env, [limit("weekly_all", -0.0)])
+    assert not any("-0%" in line for line in markdown(env))
+    assert not any("-0%" in line for line in run(env))
+
+
+def test_a_reset_time_past_year_9999_in_local_time_does_not_take_the_views_down(env):
+    # Reproduction: "9999-12-31T23:59:59-14:00" parses (UTC year 10000 as an epoch), and datetime.fromtimestamp()
+    # then raises "year 10000 is out of range": both views print only "usage: unknown (year 10000 is out of range)".
+    usage_record(env, [limit("session", 5), limit("weekly_all", 10, resets_at="9999-12-31T23:59:59-14:00")])
+    for lines in (markdown(env), run(env)):
+        assert not lines[0].startswith("usage: unknown"), lines
+
+
+@pytest.mark.parametrize("name", ["Opus\n## injected", "Opus\r\nx", "Opus x"])
+def test_a_scope_name_cannot_break_a_row_over_several_lines(env, name):
+    # Reproduction: scope_name() only strips the ends, so a display_name with a newline inside reaches the views
+    # and the markdown row "**Week (Opus" is followed by a new "## injected" heading line.
+    usage_record(env, [limit("weekly_all", 10), limit("weekly_scoped", 5, scope=model_scope(name))])
+    for lines in (markdown(env), run(env)):
+        assert not any(line.startswith(("## injected", "x")) for line in lines), lines
+
+
+def test_markdown_characters_in_a_scope_name_are_escaped(env):
+    # Reproduction: a display_name "A** `b` |c" is pasted raw into "**Week (A** `b` |c)**", closing the bold early
+    # and opening inline code in the skill's markdown view.
+    usage_record(env, [limit("weekly_all", 10), limit("weekly_scoped", 5, scope=model_scope("A** `b` |c"))])
+    row = next(line for line in markdown(env) if "(A" in line)
+    assert "A** `b`" not in row, row
+    assert "\\*\\*" in row and "\\`b\\`" in row, row
+
+
+def test_an_unknown_kind_with_a_newline_cannot_break_the_markdown_view(env):
+    # Reproduction: an unknown kind "bad\n## injected" is kept (cut at 64 characters only) and printed in the
+    # "left out" diagnostic, which then spans two lines, the second one a markdown heading.
+    usage_record(env, [limit("weekly_all", 10), limit("bad\n## injected", 5)])
+    assert "## injected" not in markdown(env)
+
+
+def usage_record(env, limits):
+    """Parse a report of these rows as the reader does and store it as a 12 s old cached reading."""
+    record = usage.record_from_report(report(limits), NOW - 12)
+    reader.usage.write_atomic(reader.usage_path(env), record)
+    return record
