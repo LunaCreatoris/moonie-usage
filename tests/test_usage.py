@@ -325,3 +325,15 @@ def test_a_row_out_of_range_is_shown_unknown_with_its_reason_and_the_others_kept
     assert found["seven_day"] == {"used_percentage": None, "resets_at": None}
     assert found["rejected"] == ["weekly_all: percent out of range"]
     assert any("shown as unknown: weekly_all: percent out of range" in line for line in usage.describe(found, NOW, "x"))
+
+
+def test_a_fraction_without_seconds_is_not_read_as_a_fraction_of_a_second():
+    # Repro: "14:00.5Z" is 14:00 and half a minute in ISO 8601 (a fraction of the last unit given). ISO_TIME takes
+    # the fraction after the minutes, the rewrite gives "14:00.500000+00:00", which Python 3.11 and later read as
+    # 14:00:00.5 and Python 3.10 refuses: one input, two answers by version, and the newer one 30 s off.
+    value = "2030-01-18T14:00.5Z"
+    try:
+        found = usage.epoch(value)
+    except usage.ShapeError:
+        return
+    assert found == int(datetime.fromisoformat("2030-01-18T14:00:30+00:00").timestamp())

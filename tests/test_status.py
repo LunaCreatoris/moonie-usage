@@ -434,3 +434,35 @@ def usage_record(env, limits):
     record = usage.record_from_report(report(limits), NOW - 12)
     reader.usage.write_atomic(reader.usage_path(env), record)
     return record
+
+
+# ---------------------------------------------------------------------- round 2: text from the server in the notes
+
+
+def bad_reset(folder):
+    return {"report": report([limit("weekly_all", 10, resets_at="2030-01-18\n## injected `x` **y**")]), "cost": 0}
+
+
+def error_result(folder):
+    return usage.parse_stream(
+        json.dumps({"type": "result", "subtype": "error", "is_error": True, "result": "failed\n## injected `x`"}) + "\n"
+    )
+
+
+@pytest.mark.parametrize("fetch", [bad_reset, error_result], ids=["resets_at", "error result"])
+def test_server_text_in_a_note_cannot_break_either_view(env, fetch):
+    # Repro: the note quotes the server: a resets_at that is not a time (cut at 40 characters) or the text of an
+    # error result (cut at 200). Neither is put on one line nor escaped, as D8 does for names: the plain view's
+    # "usage: unknown (...)" and the markdown diagnostic span two lines, the second one a markdown heading.
+    for argv in (["--markdown"], []):
+        lines = run(env, argv, fetch=fetch)
+        assert not any(line.startswith("## injected") for line in lines), lines
+
+
+def test_an_unknown_kind_that_is_only_invisible_characters_is_not_listed_as_an_empty_name(env):
+    # Repro: an unknown kind made of zero-width characters cleans to "". It is still kept in ignored_kinds, so both
+    # views list a kind with no name ("... does not know ()", "... left out: ").
+    usage_record(env, [limit("weekly_all", 10), limit("​‍", 5)])
+    for lines in (markdown(env), run(env)):
+        listed = [line for line in lines if "does not know" in line]
+        assert not any(line.rstrip().endswith(("()", ":")) for line in listed), listed
