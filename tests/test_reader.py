@@ -172,7 +172,7 @@ def test_a_reading_that_never_ends_gives_the_last_good_one(env):
     store(env, NOW - 600, 12.0)
     lock = held(env)
     clock, sleep = moving_clock()
-    record, note = reader.current(env, clock, failing, sleep)
+    record, note = reader.current(env, clock, failing, sleep, clock)
     lock.release()
     assert clock() >= NOW + reader.LOCK_WAIT_S
     assert record["seven_day"]["used_percentage"] == 12.0
@@ -182,7 +182,7 @@ def test_a_reading_that_never_ends_gives_the_last_good_one(env):
 def test_a_reading_that_never_ends_with_nothing_stored_says_so(env):
     lock = held(env)
     clock, sleep = moving_clock()
-    assert reader.current(env, clock, failing, sleep) == (None, "no reading yet")
+    assert reader.current(env, clock, failing, sleep, clock) == (None, "no reading yet")
     lock.release()
 
 
@@ -811,7 +811,7 @@ def test_a_reading_stored_while_waiting_for_the_lock_is_the_last_good_one(env):
         if clock[0] == NOW + 40:
             store(env, clock[0], 77.0)
 
-    record, note = reader.current(env, lambda: clock[0], failing, sleep)
+    record, note = reader.current(env, lambda: clock[0], failing, sleep, lambda: clock[0])
     lock.release()
     assert note.startswith("last good reading"), note
     assert record["seven_day"]["used_percentage"] == 77.0
@@ -1065,7 +1065,7 @@ def test_a_reading_queued_behind_a_hung_one_ends_within_the_bash_tool_time_limit
         raise RuntimeError("`claude -p /usage` gave no answer within 60 s")
 
     try:
-        reader.current(env, clock, fetch, sleep)
+        reader.current(env, clock, fetch, sleep, clock)
     finally:
         lock.release()
     assert clock() - start < BASH_TOOL_TIMEOUT_S, f"the reading took {clock() - start:g} s"
@@ -1336,3 +1336,59 @@ def test_two_sighups_in_a_row_end_the_reader_by_sighup_with_no_cli_left(env, cla
             status.communicate()
         if pid is not None and alive(pid):
             os.kill(pid, signal.SIGKILL)
+
+
+def test_the_lock_wait_is_measured_on_the_monotonic_clock(env, monkeypatch):
+    # The wall clock set back during the wait (NTP, a user) must neither stretch it nor cut it: FileLock.acquire
+    # measures it with time.monotonic.
+    lock = held(env)
+    wall = [NOW]
+
+    def going_back():
+        wall[0] -= 3600
+        return wall[0]
+
+    monkeypatch.setattr(time, "time", going_back)
+    try:
+        started = time.monotonic()
+        assert not FileLock(reader.lock_path(env)).acquire(0.3, time.sleep, 0.05)
+        assert 0.3 <= time.monotonic() - started < 5
+    finally:
+        lock.release()
+
+
+def test_a_wall_clock_set_back_does_not_stretch_the_wait_for_another_reading(env):
+    store(env, NOW - 600, 12.0)
+    lock = held(env)
+    ticks, sleep = moving_clock()
+    wall = [NOW]
+
+    def going_back():
+        wall[0] -= 1
+        return wall[0]
+
+    try:
+        record, note = reader.current(env, going_back, failing, sleep, ticks)
+    finally:
+        lock.release()
+    assert ticks() - NOW == pytest.approx(reader.LOCK_WAIT_S, abs=reader.LOCK_PAUSE_S)
+    assert note == "last good reading, as another reading is still running"
+    assert record["seven_day"]["used_percentage"] == 12.0
+
+
+def test_a_cli_that_outlives_its_kill_is_stopped_once_within_the_budget(env, claude, tmp_path, monkeypatch):
+    # A CLI that the kill does not end in KILL_WAIT_S: the time limit stops it, then the cleanup saw it still
+    # running and stopped it again, KILL_WAIT_S more, past BUDGET_S. stop() runs once per process.
+    (claude.folder / "fake_claude.py").write_text(PID_FAKE, encoding="utf-8")
+    killed = []
+    real_kill = reader.kill_tree
+    monkeypatch.setattr(reader, "kill_tree", killed.append)
+    monkeypatch.setattr(reader, "KILL_WAIT_S", 0.2)
+    try:
+        with pytest.raises(RuntimeError, match="no answer within"):
+            reader.run_cli(tmp_path / "work", env, timeout=0.5)
+        assert len(killed) == 1, f"stop() ran {len(killed)} times for one CLI"
+    finally:
+        for process in killed:
+            real_kill(process)
+            process.wait(10)

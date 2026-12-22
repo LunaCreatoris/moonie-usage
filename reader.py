@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import weakref
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -283,7 +284,15 @@ def size_of(handle):
     return os.fstat(handle.fileno()).st_size
 
 
+# The processes stop() has already run for: a second stop() of one would wait KILL_WAIT_S again, past BUDGET_S.
+STOPPED = weakref.WeakSet()
+
+
 def stop(process):
+    """Kill the CLI's tree and wait KILL_WAIT_S for it to go, once per process."""
+    if process in STOPPED:
+        return
+    STOPPED.add(process)
     kill_tree(process)
     try:
         process.wait(timeout=KILL_WAIT_S)
@@ -451,8 +460,11 @@ def just_failed(env, last, now):
     return (good, f"last good reading, as a reading just failed: {reason}") if good else (None, reason)
 
 
-def current(env, clock=time.time, fetch=None, sleep=time.sleep):
-    """(record, note): a reading younger than the cache window, else a fresh one, else the last good one."""
+def current(env, clock=time.time, fetch=None, sleep=time.sleep, monotonic=time.monotonic):
+    """(record, note): a reading younger than the cache window, else a fresh one, else the last good one.
+
+    `clock` dates the readings (the wall clock); `monotonic` measures the wait for the lock, which a wall clock set
+    back or forward would stretch or cut."""
     if fetch is None:
         fetch = functools.partial(run_cli, env=env)
     usage_env = {**env, "MOONIE_USAGE_FILE": str(usage_path(env))}
@@ -471,7 +483,7 @@ def current(env, clock=time.time, fetch=None, sleep=time.sleep):
     lock = FileLock(lock_path(env))
     # Another process is reading: its reading lands in the cache, which usage.reading() reuses once the lock is ours.
     try:
-        held = lock.acquire(LOCK_WAIT_S, clock, sleep, LOCK_PAUSE_S)
+        held = lock.acquire(LOCK_WAIT_S, sleep, LOCK_PAUSE_S, monotonic)
     except OSError as error:
         reason = f"the state folder cannot hold the reading lock ({error.strerror or type(error).__name__})"
         good = newest(clock(), usage.read(usage_path(env)), feed)

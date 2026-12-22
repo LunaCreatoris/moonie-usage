@@ -155,6 +155,12 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   signal while the CLI starts, of the handlers' restore, of an ignored signal and of a previous handler that goes
   on use the first stop signal the OS has, and run everywhere. Undoing it means removing `StopGuard` and its call
   in `run_cli`.
+- **`stop()` runs once per process.** A CLI that outlives its kill was stopped by the time limit, then again by the
+  cleanup, KILL_WAIT_S more, past `BUDGET_S`; `stop()` now remembers the processes it ran for (a weak set).
+- **Waits and time limits use `time.monotonic`.** The CLI's time limit already did; the wait for the reading lock
+  (`FileLock.acquire`) used the wall clock, which a clock set back stretched without end. Only the stored dates
+  (`written_at`) use the wall clock. `current()` takes the monotonic clock as a parameter so that the tests can
+  move it.
 - **A reading ends within 110 s, under the Bash tool's two minutes.** A reading queued behind a hung one waited for
   the lock up to the CLI's time limit and then ran a CLI of its own to that limit: 130 s, past the 120 s after which
   the Bash tool stops the command and the agent sees no output. Two measures, both kept:

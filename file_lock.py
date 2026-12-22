@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import errno
 import os
+import time
 from pathlib import Path
 
 if os.name == "nt":
@@ -74,8 +75,11 @@ class FileLock:
         self.handle = handle
         return True
 
-    def acquire(self, wait: float, clock, sleep, pause: float) -> bool:
-        """Whether the lock was taken within `wait` seconds of `clock`, trying again every `pause` seconds."""
+    def acquire(self, wait: float, sleep=time.sleep, pause: float = 0.5, clock=None) -> bool:
+        """Whether the lock was taken within `wait` seconds of `clock`, trying again every `pause` seconds.
+
+        `clock` is time.monotonic unless a test gives its own: never the wall clock, which can be set back."""
+        clock = time.monotonic if clock is None else clock
         deadline = clock() + wait
         while not self.try_acquire():
             if clock() >= deadline:
