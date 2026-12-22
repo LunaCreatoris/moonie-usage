@@ -15,6 +15,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -33,6 +34,7 @@ LOCK_WAIT_S = usage.TIMEOUT_S + 20
 LOCK_PAUSE_S = 0.5
 # The folder lock of earlier versions, removed when found (decision D9).
 OLD_LOCK = "reading.lock"
+OLD_LOCK_NAME = re.compile(r"reading\.lock(?:\.stale-[0-9a-f]+)?\Z")
 # How long a killed CLI's process tree gets to go, and how much of its error output a note keeps.
 KILL_WAIT_S = 5
 DETAIL_LENGTH = 200
@@ -313,11 +315,12 @@ def newest(now, *records):
 
 
 def clear_old_locks(env):
-    """Remove what the folder lock of earlier versions left: `reading.lock` and its `reading.lock.stale-*` copies.
-    Harmless when another process of an earlier version still runs: at worst it runs the CLI once more."""
+    """Remove what the folder lock of earlier versions left: `reading.lock` and its `reading.lock.stale-<hex>` copies,
+    by their exact names. Harmless when another process of an earlier version still runs: at worst it runs the CLI
+    once more."""
     folder = state_dir(env)
     try:
-        found = [entry for entry in folder.iterdir() if entry.name.startswith(OLD_LOCK) and entry.is_dir()]
+        found = [entry for entry in folder.iterdir() if OLD_LOCK_NAME.match(entry.name) and entry.is_dir()]
     except OSError:
         return
     for entry in found:
