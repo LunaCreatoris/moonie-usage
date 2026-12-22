@@ -977,3 +977,64 @@ def test_a_reading_whose_percents_no_view_shows_does_not_hide_an_older_good_one(
     assert note.startswith("last good reading"), note
     assert reader.usage.live(record.get("seven_day"), NOW) is not None, record
     assert record["seven_day"]["used_percentage"] == 41.0, record
+
+
+# ---------------------------------------------------------------------- round 4: the reader itself is stopped
+
+# A fake claude that writes its process id, then hangs as a CLI with no network would, until its own time limit.
+PID_FAKE = """
+import os, time
+from pathlib import Path
+
+(Path(__file__).resolve().parent / "pid").write_text(str(os.getpid()))
+time.sleep(30)
+"""
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGTERM and SIGHUP are POSIX signals; Windows has neither")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGHUP"])
+def test_a_reader_stopped_by_a_signal_leaves_no_cli_behind(env, claude, tmp_path, name):
+    # Repro: the CLI runs in a session of its own (D7), so a signal sent to the reader's process group never reaches
+    # it, and Python's default SIGTERM and SIGHUP end the reader at once, without the `except BaseException` that
+    # stops the CLI. Claude Code's Bash tool stopping a command (its time limit, the user's Esc), `kill`, or a
+    # closed terminal under `just status` all leave a `claude -p /usage` running, a hung one for good.
+    import signal
+
+    (claude.folder / "fake_claude.py").write_text(PID_FAKE, encoding="utf-8")
+    pid_file = claude.folder / "pid"
+    child = {**os.environ, **env}
+    status = subprocess.Popen(
+        [sys.executable, str(HERE / "status.py")],
+        env=child,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    pid = None
+    try:
+        deadline = time.monotonic() + 20
+        while not (pid_file.exists() and pid_file.read_text(encoding="utf-8")):
+            assert time.monotonic() < deadline, "the fake claude never started"
+            assert status.poll() is None, "status.py ended before the CLI started"
+            time.sleep(0.05)
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        status.send_signal(getattr(signal, name))
+        status.wait(timeout=10)
+        time.sleep(0.5)
+        assert not alive(pid), f"the claude CLI still runs after {name} stopped the reader"
+    finally:
+        if status.poll() is None:
+            status.kill()
+            status.wait()
+        if pid is not None and alive(pid):
+            os.kill(pid, signal.SIGKILL)
