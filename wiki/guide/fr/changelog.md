@@ -33,11 +33,11 @@ l'époque.
   plugin n'installe donc plus rien de plus, et la lecture ne prend que quelques secondes. Vous pouvez désinstaller
   Node.js si rien d'autre ne l'utilise. La vue n'affiche plus le nom de votre forfait, que ce mode de lecture ne
   fournit pas.
-- **Les limites hebdomadaires propres à un modèle sont affichées**, chacune désignée par le nom de son modèle, ainsi
-  que votre usage supplémentaire quand il est activé.
+- **Les limites hebdomadaires propres à un modèle ou à une surface sont affichées**, chacune désignée par le nom de
+  son modèle ou de sa surface, ainsi que votre usage supplémentaire quand il est activé.
 - **Le plugin peut servir de ligne d'état** : il affiche une ligne d'usage courte sous votre prompt, et la vue de
-  l'usage réutilise ces chiffres tant qu'ils sont récents. Ajoutez-la vous-même à vos réglages, comme l'indique le
-  guide.
+  l'usage se rabat sur ces chiffres lorsqu'une lecture échoue et qu'ils sont plus récents. Ajoutez-la vous-même à vos
+  réglages, comme l'indique le guide.
 - La vue indique d'où provient sa lecture : `/usage` ou la ligne d'état.
 
 ### Corrections {#unreleased-fixed}

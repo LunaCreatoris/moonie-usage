@@ -9,9 +9,8 @@ order: 50
 
 Moonie-Usage est un plugin pour Claude Code. Il indique quelle part de votre forfait vous avez utilisée : la fenêtre
 hebdomadaire, la fenêtre de cinq heures quand votre forfait en a une, et chaque limite hebdomadaire propre à un
-modèle, chacune avec son heure de remise à zéro.
-Claude, et tout agent qu'il lance, peut aussi la lire : un long travail peut ainsi vérifier l'usage avant de lancer
-une tâche lourde.
+modèle ou à une surface, chacune avec son heure de remise à zéro. Claude, et tout agent qu'il lance, peut aussi la
+lire : un long travail peut ainsi vérifier l'usage avant de lancer une tâche lourde.
 
 - **Lecture seule** : le plugin n'a aucun hook. Il ne refuse, ne signale, n'arrête et ne ralentit jamais rien ; ce
   qu'il convient de faire de la lecture dépend de vous, ou des consignes que vous donnez à Claude.
@@ -43,14 +42,15 @@ donne :
 
 - la fenêtre de cinq heures, quand votre forfait en a une ;
 - la semaine ;
-- chaque limite hebdomadaire propre à un modèle, désignée par son nom, par exemple `Week (Fable)` ;
+- chaque limite hebdomadaire propre à un modèle ou à une surface, désignée par son nom, par exemple `Week (Fable)` ;
 - votre usage supplémentaire, quand il est activé.
 
 La dernière ligne indique d'où provient la lecture : `/usage`, ou la ligne d'état (voir plus bas). Une barre passe au jaune à 70 % et au rouge à 95 %. Ce n'est qu'une couleur : rien n'est bloqué.
 
 - Une lecture de moins d'une minute est réutilisée : plusieurs agents qui la demandent à la suite ne déclenchent
   qu'une seule lecture. Une lecture plus ancienne est d'abord renouvelée, ce qui prend quelques secondes.
-- Lorsqu'un renouvellement échoue, la vue donne la dernière bonne lecture, avec son âge et la raison. S'il n'y en a
+- Lorsqu'un renouvellement échoue, la vue donne la dernière bonne lecture, avec son âge et la raison : la dernière
+  lecture de `/usage`, ou les chiffres de la ligne d'état quand ils sont plus récents (voir plus bas). S'il n'y en a
   aucune, elle indique `unknown` et en donne la raison : par exemple, Claude Code est introuvable, ou il n'est pas
   connecté avec un compte claude.ai qui affiche le forfait.
 - Si Claude Code présente un jour l'usage sous une forme que cette version n'attend pas, la vue le signale au lieu
@@ -66,9 +66,10 @@ actuel.
 ### Ligne d'état {#status-line}
 
 Si vous le souhaitez, le plugin peut aussi servir de ligne d'état à Claude Code. Il affiche alors sous votre prompt une
-ligne courte, par exemple `5h 23% · 7d 41%`, et la vue de l'usage réutilise ces chiffres tant qu'ils sont récents, au
-lieu de lire de nouveau. La ligne d'état ne porte ni les limites propres à un modèle ni l'usage supplémentaire : la vue
-ne les affiche qu'à partir d'une lecture de `/usage`.
+ligne courte, par exemple `5h 23% · 7d 41%`. La vue de l'usage lit toujours `/usage` (ou réutilise sa lecture de la
+dernière minute) et ne se sert des chiffres de la ligne d'état qu'en secours : lorsqu'une lecture de `/usage` échoue et
+que ces chiffres sont plus récents que la dernière bonne lecture. La ligne d'état ne porte ni les limites propres à un
+modèle ou à une surface ni l'usage supplémentaire : la vue ne les affiche qu'à partir d'une lecture de `/usage`.
 
 Le plugin ne modifie jamais vos réglages. Pour activer cette ligne, ajoutez vous-même ces lignes au `settings.json` de
 votre configuration de Claude Code, avec le dossier où vous avez cloné le plugin (sous Windows, écrivez `py -3` à la
