@@ -49,8 +49,3 @@ def test_a_copy_of_the_folder_alone_passes_its_own_tests(tmp_path):
         [sys.executable, "-m", "pytest", "tests", "-q"], cwd=copy, env=env, capture_output=True, text=True
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    node = shutil.which("node")
-    if node is not None:
-        tests = [str(p) for p in sorted((copy / "tests").glob("*.test.mjs"))]
-        result = subprocess.run([node, "--test", *tests], cwd=copy, capture_output=True, text=True)
-        assert result.returncode == 0, result.stdout + result.stderr

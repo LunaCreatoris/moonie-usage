@@ -1,38 +1,59 @@
-"""reader.py: the cached reading, a fresh one, the last good one when a reading fails, and one SDK run at a time."""
+"""reader.py: the claude CLI run, the cached reading, the status-line reading, the last good one, one run at a time."""
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from pathlib import Path
 
 import pytest
-from conftest import NOW
+from conftest import NOW, limit, model_scope, report, stream
 
 import reader
 
-FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "usage_report.json").read_text(encoding="utf-8"))
 WEEKLY_RESET = int(NOW + 3 * 24 * 3600)
+FIVE_HOUR_RESET = int(NOW + 2 * 3600)
 
 
 def answer(percent=28):
-    rows = [{"kind": "weekly_all", "percent": percent, "resets_at": "2030-01-18T14:00:00+00:00"}]
-    return {"report": {"rate_limits": {"limits": rows}}, "cost": 0, "plan": "Claude Ultra"}
+    return {"report": report([limit("weekly_all", percent)]), "cost": 0}
 
 
-def store(env, written_at, percent=28.0):
+def store(env, written_at, percent=28.0, no_five_hour=True):
     reader.usage.write_atomic(
         reader.usage_path(env),
-        {"seven_day": {"used_percentage": percent, "resets_at": WEEKLY_RESET}, "written_at": int(written_at)},
+        {
+            "seven_day": {"used_percentage": percent, "resets_at": WEEKLY_RESET},
+            "five_hour": None,
+            "no_five_hour": no_five_hour,
+            "written_at": int(written_at),
+        },
     )
 
 
+def feed(env, written_at, week=41.0, five_hour=None):
+    rows = [{"kind": "weekly_all", "used_percentage": week, "resets_at": WEEKLY_RESET}]
+    record = {
+        "seven_day": {"used_percentage": week, "resets_at": WEEKLY_RESET},
+        "five_hour": None,
+        "rows": rows,
+        "source": "statusline",
+        "written_at": int(written_at),
+    }
+    if five_hour is not None:
+        record["five_hour"] = {"used_percentage": five_hour, "resets_at": FIVE_HOUR_RESET}
+        rows.insert(0, {"kind": "session", **record["five_hour"]})
+    reader.usage.write_atomic(reader.statusline_path(env), record)
+
+
 def failing(folder):
-    raise RuntimeError("`node` is not on the PATH")
+    raise RuntimeError("`claude` is not on the PATH")
 
 
-def test_a_young_reading_is_reused_without_starting_the_sdk(env):
+# ----------------------------------------------------------------- cache and fallback
+
+
+def test_a_young_reading_is_reused_without_running_the_cli(env):
     store(env, NOW - 10)
     record, note = reader.current(env, lambda: NOW, failing)
     assert note == "cached"
@@ -45,25 +66,33 @@ def test_an_old_reading_is_renewed_and_stored(env):
     record, note = reader.current(env, lambda: NOW, lambda folder: calls.append(folder) or answer(41))
     assert note == "fresh" and len(calls) == 1
     assert record["seven_day"]["used_percentage"] == 41.0
-    assert record["plan"] == "Claude Ultra"
+    assert record["source"] == "cli" and "plan" not in record
     assert reader.usage.read(reader.usage_path(env))["seven_day"]["used_percentage"] == 41.0
-
-
-def test_the_real_report_shape_is_read(env):
-    record, note = reader.current(env, lambda: NOW, lambda folder: {**FIXTURE, "cost": 0})
-    assert note == "fresh"
-    assert record["seven_day"]["used_percentage"] == 28.0
 
 
 def test_a_failed_reading_gives_the_last_good_one_with_the_reason(env):
     store(env, NOW - 600, 33.0)
     record, note = reader.current(env, lambda: NOW, failing)
     assert record["seven_day"]["used_percentage"] == 33.0
-    assert note == "last good reading, as this one failed: `node` is not on the PATH"
+    assert note == "last good reading, as this one failed: `claude` is not on the PATH"
 
 
 def test_a_failed_first_reading_says_why(env):
-    assert reader.current(env, lambda: NOW, failing) == (None, "`node` is not on the PATH")
+    assert reader.current(env, lambda: NOW, failing) == (None, "`claude` is not on the PATH")
+
+
+def test_a_report_of_a_wrong_shape_keeps_the_last_good_reading(env):
+    store(env, NOW - 600, 33.0)
+    bad = {"report": report([limit("weekly_all", "lots")]), "cost": 0}
+    record, note = reader.current(env, lambda: NOW, lambda folder: bad)
+    assert record["seven_day"]["used_percentage"] == 33.0
+    assert note == "last good reading, as this one failed: a percent is not a number from 0 up"
+    assert reader.usage.read(reader.usage_path(env))["seven_day"]["used_percentage"] == 33.0
+
+
+def test_a_reading_that_cost_something_says_so(env):
+    record, note = reader.current(env, lambda: NOW, lambda folder: {**answer(), "cost": 0.01})
+    assert note == "fresh, but the reading cost 0.01 USD (expected 0)"
 
 
 def test_the_lock_is_released_after_a_reading_even_a_crashed_one(env):
@@ -78,6 +107,7 @@ def test_the_lock_is_released_after_a_reading_even_a_crashed_one(env):
 
 
 def test_a_reading_held_by_another_process_is_waited_for(env):
+    store(env, NOW - 600, 10.0)
     lock = reader.lock_path(env)
     lock.mkdir(parents=True)
     pauses = []
@@ -96,10 +126,16 @@ def test_a_reading_held_by_another_process_is_waited_for(env):
 def test_a_reading_that_never_ends_gives_the_last_good_one(env):
     store(env, NOW - 600, 12.0)
     reader.lock_path(env).mkdir(parents=True)
-    times = iter([NOW, NOW + reader.LOCK_STALE_S + 1])
+    times = iter([NOW, NOW, NOW, NOW + reader.LOCK_STALE_S + 1])
     record, note = reader.current(env, lambda: next(times), failing, lambda seconds: None)
     assert record["seven_day"]["used_percentage"] == 12.0
     assert note == "last good reading, as another reading is still running"
+
+
+def test_a_reading_that_never_ends_with_nothing_stored_says_so(env):
+    reader.lock_path(env).mkdir(parents=True)
+    times = iter([NOW, NOW, NOW, NOW + reader.LOCK_STALE_S + 1])
+    assert reader.current(env, lambda: next(times), failing, lambda seconds: None) == (None, "no reading yet")
 
 
 def test_a_lock_left_by_a_killed_process_is_taken_over(env):
@@ -109,6 +145,68 @@ def test_a_lock_left_by_a_killed_process_is_taken_over(env):
     os.utime(lock, (old, old))
     record, note = reader.current(env, lambda: NOW, lambda folder: answer(9))
     assert note == "fresh" and record["seven_day"]["used_percentage"] == 9.0
+
+
+# ------------------------------------------------------------------ status-line reading
+
+
+def test_a_young_status_line_reading_is_used_instead_of_the_cli(env):
+    store(env, NOW - 600)
+    feed(env, NOW - 5, 41.0)
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert note == "cached"
+    assert record["source"] == "statusline" and record["seven_day"]["used_percentage"] == 41.0
+    # The last /usage reading said the plan has no five-hour window.
+    assert record["no_five_hour"] is True
+
+
+def test_an_old_status_line_reading_is_not_used(env):
+    feed(env, NOW - 600, 41.0, five_hour=20.0)
+    record, note = reader.current(env, lambda: NOW, lambda folder: answer(30))
+    assert note == "fresh" and record["seven_day"]["used_percentage"] == 30.0
+
+
+def test_a_status_line_reading_without_the_five_hours_needs_the_cli_unless_the_plan_has_none(env):
+    feed(env, NOW - 5, 41.0)
+    # No /usage reading yet: nothing says the plan lacks a five-hour window.
+    record, note = reader.current(env, lambda: NOW, lambda folder: answer(30))
+    assert note == "fresh"
+    store(env, NOW - 600, no_five_hour=False)
+    record, note = reader.current(env, lambda: NOW, lambda folder: answer(31))
+    assert note == "fresh" and record["seven_day"]["used_percentage"] == 31.0
+
+
+def test_a_status_line_reading_with_both_windows_covers_any_plan(env):
+    feed(env, NOW - 5, 41.0, five_hour=20.0)
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert note == "cached" and record["five_hour"]["used_percentage"] == 20.0
+    assert record["no_five_hour"] is False
+
+
+def test_a_young_cli_reading_wins_over_a_status_line_reading(env):
+    store(env, NOW - 10, 28.0)
+    feed(env, NOW - 5, 41.0)
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert note == "cached" and record["seven_day"]["used_percentage"] == 28.0
+
+
+def test_a_failed_reading_falls_back_to_the_newest_good_one(env):
+    store(env, NOW - 900, 28.0)
+    feed(env, NOW - 300, 41.0, five_hour=20.0)
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert record["source"] == "statusline" and note.startswith("last good reading, as this one failed")
+
+
+@pytest.mark.parametrize("content", ["not json", "[]", '{"written_at": "soon"}', '{"written_at": true}'])
+def test_a_broken_status_line_file_is_ignored(env, content):
+    path = reader.statusline_path(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    record, note = reader.current(env, lambda: NOW, lambda folder: answer(30))
+    assert note == "fresh"
+
+
+# ---------------------------------------------------------------------------- folders
 
 
 def test_the_state_folder_is_per_configuration_folder(env, tmp_path):
@@ -138,8 +236,53 @@ def test_moonie_usage_file_moves_the_reading(env, tmp_path):
     assert (tmp_path / "elsewhere.json").is_file()
 
 
-def test_without_the_sdk_installed_the_fetch_says_so(monkeypatch, tmp_path):
-    monkeypatch.setattr(reader, "HERE", tmp_path)
-    monkeypatch.setattr(reader.shutil, "which", lambda name: "/usr/bin/node")
-    with pytest.raises(RuntimeError, match="Agent SDK is not installed"):
-        reader.fetch(tmp_path / "work")
+# ---------------------------------------------------------------------- the CLI itself
+
+
+def scoped_stream():
+    return stream(report([limit("weekly_all", 69), limit("weekly_scoped", 3, scope=model_scope("Model A"))]))
+
+
+def test_the_cli_is_run_from_the_path_in_the_state_folder_with_its_flags(env, claude):
+    claude.answer(scoped_stream())
+    record, note = reader.current(env, lambda: NOW)
+    assert note == "fresh"
+    assert record["seven_day"]["used_percentage"] == 69.0
+    assert [row["name"] for row in reader.usage.scoped_rows(record)] == ["Model A"]
+    (call,) = claude.calls()
+    assert call["argv"] == list(reader.COMMAND)
+    assert call["argv"][:5] == ["-p", "/usage", "--output-format", "stream-json", "--verbose"]
+    # The state folder, not the user's project: no project settings, hooks or CLAUDE.md load.
+    assert Path(call["cwd"]).resolve() == reader.usage_path(env).parent.resolve()
+
+
+def test_without_claude_on_the_path_the_reading_says_so(env, tmp_path):
+    env["PATH"] = str(tmp_path / "empty")
+    record, note = reader.current(env, lambda: NOW)
+    assert record is None
+    assert note.startswith("`claude` is not on the PATH")
+
+
+def test_a_cli_that_exits_non_zero_says_its_code_and_message(env, claude):
+    claude.answer("", code=3, stderr="Not logged in\n  please run /login\n")
+    record, note = reader.current(env, lambda: NOW)
+    assert record is None
+    assert note == "`claude -p /usage` exited with code 3: Not logged in please run /login"
+
+
+def test_a_cli_that_never_answers_times_out(env, claude, tmp_path):
+    claude.answer(scoped_stream(), sleep=5)
+    with pytest.raises(RuntimeError, match=r"gave no answer within 0.5 s"):
+        reader.run_cli(tmp_path / "work", env, timeout=0.5)
+
+
+def test_a_cli_without_a_usage_report_says_a_claude_ai_login_is_needed(env, claude):
+    claude.answer(stream())
+    record, note = reader.current(env, lambda: NOW)
+    assert record is None and "needs a claude.ai login that shows the plan" in note
+
+
+def test_a_cli_that_prints_garbage_fails_loudly(env, claude):
+    claude.answer("Welcome!\n" + scoped_stream())
+    record, note = reader.current(env, lambda: NOW)
+    assert record is None and note == "line 1 of the /usage stream is not JSON"

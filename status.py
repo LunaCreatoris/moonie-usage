@@ -1,4 +1,4 @@
-"""Print the plan usage: the plan, the seven-day window, the five-hour window when the plan has one, and the reading.
+"""Print the plan usage: every limit row (five-hour, weekly, model-scoped), extra usage when on, and the reading.
 
 Usage: just status       (a reading older than MOONIE_USAGE_CACHE seconds is renewed first, which can take a minute)
 
@@ -27,7 +27,6 @@ YELLOW_FROM, RED_FROM = 70, 95
 GREEN, YELLOW, RED = "🟢", "🟡", "🔴"
 FILL = {GREEN: "🟩", YELLOW: "🟨", RED: "🟥"}
 EMPTY = "⬜"
-WINDOWS = (("seven_day", "week"), ("five_hour", "session"))
 
 
 def bar(percent):
@@ -45,9 +44,24 @@ def moment(stamp, text):
     return f"{datetime.fromtimestamp(stamp):%Y-%m-%d %H:%M} ({text['local']})"
 
 
-def plan_of(record):
-    plan = (record or {}).get("plan")
-    return plan if isinstance(plan, str) and plan else None
+def rows_of(record):
+    """The record's rows in the server's order; a record without them (an older cache) has its two windows."""
+    rows = (record or {}).get("rows")
+    if isinstance(rows, list):
+        return [row for row in rows if isinstance(row, dict)]
+    found = []
+    for name, kind in (("five_hour", "session"), ("seven_day", "weekly_all")):
+        if isinstance((record or {}).get(name), dict):
+            found.append({"kind": kind, **record[name]})
+    return found
+
+
+def label_of(row, text):
+    if row.get("kind") == "session":
+        return text["session"]
+    if row.get("kind") == "weekly_scoped":
+        return f"{text['week']} ({row.get('name')})"
+    return text["week"]
 
 
 def report(record, note, now, env):
@@ -55,9 +69,7 @@ def report(record, note, now, env):
         return [f"usage: unknown ({note})"]
     import usage
 
-    lines = usage.describe(record, now, note)
-    # usage.py names any string as the plan, an empty one included.
-    return lines if plan_of(record) else [line for line in lines if not line.startswith("plan:")]
+    return usage.describe(record, now, note)
 
 
 def markdown_report(record, note, now, env):
@@ -67,25 +79,34 @@ def markdown_report(record, note, now, env):
     text = TEXT[config.language(env)]
     colon = text["colon"]
     lines = [f"## {text['title']}", ""]
-    plan = plan_of(record)
-    if plan:
-        lines += [f"**{text['plan']}{colon}** {plan}", ""]
     # Diagnostics stay in English, and only appear when something needs a look.
     if record is None or note not in ("cached", "fresh"):
         lines += [note, ""]
-    for name, label in WINDOWS:
-        window = usage.live_window(record or {}, name, now)
+    ignored = (record or {}).get("ignored_kinds")
+    if isinstance(ignored, list) and ignored:
+        lines += [f"limit kinds this version does not know, left out: {', '.join(map(str, ignored))}", ""]
+    rows = rows_of(record)
+    if not rows:
+        lines += [f"**{text['week']}{colon}** {text['unknown']}", ""]
+    for row in rows:
+        label = label_of(row, text)
+        window = usage.live(row, now)
         if window is None:
-            if name == "five_hour" and (record is None or record.get("no_five_hour")):
-                continue
-            lines += [f"**{text[label]}{colon}** {text['unknown']}", ""]
+            lines += [f"**{label}{colon}** {text['unknown']}", ""]
             continue
         percent = window["used_percentage"]
-        lines += [
-            f"**{text[label]}** {bar(percent)} {number(percent, 0, text)}%  ",
-            f"{text['resets']} {moment(window['resets_at'], text)}",
-            "",
-        ]
+        head = f"**{label}** {bar(percent)} {number(percent, 0, text)}%"
+        if window.get("resets_at") is None:
+            lines += [head, ""]
+            continue
+        lines += [f"{head}  ", f"{text['resets']} {moment(window['resets_at'], text)}", ""]
+    extra = (record or {}).get("extra_usage")
+    if isinstance(extra, dict):
+        amounts = usage.extra_text(extra, text["unknown"], text["no_cap"], text["decimal"])
+        lines += [f"**{text['extra']}{colon}** {amounts}", ""]
+    if record is not None:
+        source = text["statusline"] if record.get("source") == "statusline" else "/usage"
+        lines += [f"*{text['source']}{colon} {source}*", ""]
     return lines[:-1] if lines[-1] == "" else lines
 
 
@@ -103,7 +124,7 @@ def main(argv=None, env=None, now=None, version=None, stdout=None, fetch=None):
             )
         import reader
 
-        record, note = reader.current(env, clock, fetch or reader.fetch)
+        record, note = reader.current(env, clock, fetch)
         view = markdown_report if "--markdown" in argv else report
         lines = view(record, note, clock(), env)
     except Exception as error:

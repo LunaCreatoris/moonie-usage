@@ -5,7 +5,7 @@ allowed-tools:
   - Bash(py -3 "${CLAUDE_PLUGIN_ROOT}/status.py" --markdown)
 ---
 
-Run this command, once, and nothing else. A reading older than a minute is renewed first, which can take a minute:
+Run this command, once, and nothing else. A reading older than a minute is renewed first, which takes a few seconds:
 
 ```
 python3 "${CLAUDE_PLUGIN_ROOT}/status.py" --markdown

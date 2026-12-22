@@ -2,33 +2,28 @@
 
 from __future__ import annotations
 
-import json
-
 import tasks
 
 
 def test_an_unknown_task_prints_its_usage(capsys):
     assert tasks.main(["nope"]) == 2
-    assert "setup | test" in capsys.readouterr().err
+    assert "test [-- pytest arguments] | setup-test" in capsys.readouterr().err
 
 
-def test_setup_without_npm_says_what_to_install(monkeypatch, capsys):
-    monkeypatch.setattr(tasks.shutil, "which", lambda name: None)
-    assert tasks.setup() == 1
-    assert "install Node.js" in capsys.readouterr().err
+def test_there_is_no_sdk_to_install_any_more():
+    # The reading runs the user's own claude CLI: no npm, no Node package, no setup recipe.
+    assert tasks.main(["setup"]) == 2
+    for name in ("package.json", "package-lock.json", "sdk"):
+        assert not (tasks.HERE / name).exists(), name
+    justfile = (tasks.HERE / "justfile").read_text(encoding="utf-8")
+    assert "\nsetup:" not in justfile and "npm" not in justfile
 
 
-def test_setup_installs_the_sdk_at_the_plugin_root_as_claude_code_does(monkeypatch):
+def test_test_runs_pytest_only(monkeypatch):
     calls = []
-
-    def fake_call(command, cwd):
-        calls.append((command, cwd))
-        return 0
-
-    monkeypatch.setattr(tasks.shutil, "which", lambda name: "npm")
-    monkeypatch.setattr(tasks.subprocess, "call", fake_call)
-    assert tasks.main(["setup"]) == 0
-    assert calls == [(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], tasks.HERE)]
+    monkeypatch.setattr(tasks.subprocess, "call", lambda command, cwd: calls.append(command) or 0)
+    assert tasks.test(["-q"]) == 0
+    assert calls == [[tasks.sys.executable, "-m", "pytest", str(tasks.HERE / "tests"), "-q"]]
 
 
 def test_setup_test_installs_the_pinned_requirements(monkeypatch):
@@ -151,12 +146,3 @@ def test_test_passes_extra_arguments_after_a_double_dash(monkeypatch):
     assert tasks.main(["test", "--", "-k", "x"]) == 0
     assert tasks.main(["test", "-q"]) == 0
     assert seen == [["-k", "x"], ["-q"]]
-
-
-def test_the_sdk_manifest_at_the_plugin_root_pins_the_sdk_exactly():
-    version = json.loads((tasks.HERE / "package.json").read_text(encoding="utf-8"))["dependencies"][
-        "@anthropic-ai/claude-agent-sdk"
-    ]
-    assert version[0].isdigit(), "the SDK must be pinned to an exact version"
-    lock = json.loads((tasks.HERE / "package-lock.json").read_text(encoding="utf-8"))
-    assert lock["lockfileVersion"] in (2, 3), "Claude Code only installs from lockfile versions 2 and 3"

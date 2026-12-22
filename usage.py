@@ -1,17 +1,17 @@
-"""The usage report: turn a /usage answer into a record, cache it, and describe it.
+"""The usage report: turn the `/usage` stream of the claude CLI into a record, cache it, and describe it.
 
-The reading comes from the Agent SDK's /usage command, run by `sdk/read_usage.mjs` (see reader.py): a local command, so
-no model request and no token spent. A reading younger than MOONIE_USAGE_CACHE seconds (60) is reused from the usage
-file.
-A window whose reset time has passed counts as unknown.
+The reading comes from Claude Code's own `/usage` command, run by reader.py as `claude -p /usage --output-format
+stream-json`: a local command, so no model request and no token spent. Its `usage_report` is the structured copy of
+the report that Anthropic documents for the Agent SDK (`SDKUsageReport`). A reading younger than MOONIE_USAGE_CACHE
+seconds (60) is reused from the usage file. A window whose reset time has passed counts as unknown.
 
-Personal use only: this runs the official Agent SDK on the user's own login, and is not offered to anyone else (see the
-README).
+Parsing is strict: a stream or a report of an unexpected shape fails with its reason, never with a wrong number.
 """
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import tempfile
@@ -23,13 +23,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from platform_dirs import user_cache_dir
 
 WINDOWS = ("five_hour", "seven_day")
-# The report's meter kinds, as the server names them; rows are classified on `kind` only.
+# The report's meter kinds, as the server names them; rows are classified on `kind` only, never on a label.
 KINDS = {"session": "five_hour", "weekly_all": "seven_day"}
+SCOPED = "weekly_scoped"
+# A scoped row names what it is for: a model or a surface, with the server's display label.
+SCOPES = ("model", "surface")
 DEFAULTS = {"MOONIE_USAGE_CACHE": 60.0}
-# The first reading after an install starts the SDK cold, which can take over a minute from a network share.
-TIMEOUT_S = 180
-# A plan name longer than this is not one.
-MAX_PLAN_LENGTH = 64
+# The CLI answers /usage in a few seconds; a cold start from a network share takes longer.
+TIMEOUT_S = 60
+# A display name longer than this is not one.
+MAX_NAME_LENGTH = 64
+# Digits after the decimal point of a currency's minor unit: the report gives amounts in minor units (cents for USD).
+# A currency missing here shows its amounts as unknown rather than as a guess.
+MINOR_DIGITS = {
+    **dict.fromkeys(("USD", "EUR", "GBP", "CAD", "AUD", "NZD", "CHF", "SEK", "NOK", "DKK", "PLN", "BRL"), 2),
+    **dict.fromkeys(("MXN", "INR", "SGD", "HKD", "CNY", "TWD", "UAH", "CZK", "ZAR", "ILS", "TRY"), 2),
+    **dict.fromkeys(("JPY", "KRW", "VND"), 0),
+}
+NO_REPORT = (
+    "the /usage answer carried no usage report: it needs a claude.ai login that shows the plan"
+    " (not an API key, a setup-token or usage-based billing)"
+)
+SOURCES = {"cli": "claude /usage", "statusline": "the status line"}
+
+
+class ShapeError(RuntimeError):
+    """The stream or the report is not the documented shape."""
 
 
 def levels(env: dict[str, str]) -> dict[str, float]:
@@ -48,32 +67,133 @@ def usage_file(env: dict[str, str]) -> Path:
     return user_cache_dir(env=env) / "moonie-usage" / "usage.json"
 
 
+# ---------------------------------------------------------------------- the stream
+
+
+def parse_stream(text: str) -> dict:
+    """{"report": usage_report, "cost": total_cost_usd or None} of the CLI's stream-json output, or RuntimeError."""
+    report, cost, found = None, None, False
+    for number, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError as error:
+            raise ShapeError(f"line {number} of the /usage stream is not JSON") from error
+        if not isinstance(message, dict):
+            raise ShapeError(f"line {number} of the /usage stream is not an object")
+        if message.get("type") == "assistant" and message.get("usage_report") is not None:
+            report, found = message["usage_report"], True
+        elif message.get("type") == "result":
+            if message.get("is_error") is True:
+                detail = message.get("result") if isinstance(message.get("result"), str) else message.get("subtype")
+                raise RuntimeError(f"/usage ended with an error: {str(detail)[:200]}")
+            cost = message.get("total_cost_usd")
+    if not found:
+        raise RuntimeError(NO_REPORT)
+    return {"report": report, "cost": cost}
+
+
 # ---------------------------------------------------------------------- the report
 
 
 def epoch(value: object) -> int | None:
-    """An ISO 8601 time as Unix seconds, or None."""
+    """An ISO 8601 time as Unix seconds; None for null; ShapeError for anything else."""
+    if value is None:
+        return None
     if not isinstance(value, str):
-        return None
+        raise ShapeError("a resets_at is not a time")
     try:
-        return int(datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp())
-    except ValueError:
+        stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise ShapeError(f"a resets_at is not an ISO 8601 time: {value[:40]}") from error
+    if stamp.tzinfo is None:
+        raise ShapeError(f"a resets_at has no time zone: {value[:40]}")
+    return int(stamp.timestamp())
+
+
+def percent_of(value: object) -> float:
+    if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value) or value < 0:
+        raise ShapeError("a percent is not a number from 0 up")
+    return float(value)
+
+
+def scope_name(scope: object) -> tuple[str, str]:
+    """(model or surface, display name) of a scoped row."""
+    if isinstance(scope, dict):
+        for kind in SCOPES:
+            named = scope.get(kind)
+            name = named.get("display_name") if isinstance(named, dict) else None
+            if isinstance(name, str) and 0 < len(name.strip()) <= MAX_NAME_LENGTH:
+                return kind, name.strip()
+    raise ShapeError("a weekly_scoped row names no model or surface")
+
+
+def extra_usage_of(value: object) -> dict | None:
+    """The usage-credits block, kept only when enabled; ShapeError when malformed."""
+    if value is None:
         return None
+    if not isinstance(value, dict) or not isinstance(value.get("is_enabled"), bool):
+        raise ShapeError("extra_usage is not the documented shape")
+    if not value["is_enabled"]:
+        return None
+    amounts = {}
+    for key in ("used_credits", "monthly_limit"):
+        found = value.get(key)
+        if found is not None and (
+            isinstance(found, bool) or not isinstance(found, int | float) or not math.isfinite(found) or found < 0
+        ):
+            raise ShapeError(f"extra_usage.{key} is not an amount")
+        amounts[key] = found
+    currency = value.get("currency")
+    if currency is not None and not isinstance(currency, str):
+        raise ShapeError("extra_usage.currency is not a code")
+    return {**amounts, "currency": currency}
 
 
 def record_from_report(report: object, now: float) -> dict:
-    """The usage record of a /usage report: each window, or None when it is missing or malformed."""
-    record: dict = dict.fromkeys(WINDOWS)
-    limits = (report.get("rate_limits") or {}).get("limits") if isinstance(report, dict) else None
-    for row in limits if isinstance(limits, list) else []:
-        if not isinstance(row, dict) or row.get("kind") not in KINDS:
+    """The usage record of a /usage report, or RuntimeError with the reason it cannot be one.
+
+    rows: every known row, in the server's order (which the documentation says to keep);
+    five_hour, seven_day: the two plan-wide windows, for the plain view and the status line;
+    no_five_hour: the plan has a weekly row and no session row at all;
+    ignored_kinds: kinds this version does not know and cannot label, so it leaves them out.
+    """
+    if not isinstance(report, dict) or "rate_limits" not in report:
+        raise ShapeError("the usage report has no rate_limits")
+    limits_block = report["rate_limits"]
+    if limits_block is None:
+        raise RuntimeError("the plan usage could not be read (rate_limits is null): check the claude.ai login")
+    if not isinstance(limits_block, dict) or "limits" not in limits_block:
+        raise ShapeError("rate_limits is not the documented shape")
+    limits = limits_block["limits"]
+    if limits is None:
+        raise RuntimeError("Claude Code had no usage rows to report (limits is null)")
+    if not isinstance(limits, list):
+        raise ShapeError("rate_limits.limits is not a list")
+    record: dict = {**dict.fromkeys(WINDOWS), "rows": [], "ignored_kinds": []}
+    for row in limits:
+        if not isinstance(row, dict) or not isinstance(row.get("kind"), str):
+            raise ShapeError("a usage row is not the documented shape")
+        kind = row["kind"]
+        if kind not in KINDS and kind != SCOPED:
+            if kind[:MAX_NAME_LENGTH] not in record["ignored_kinds"]:
+                record["ignored_kinds"].append(kind[:MAX_NAME_LENGTH])
             continue
-        percent, resets = row.get("percent"), epoch(row.get("resets_at"))
-        if isinstance(percent, int | float) and not isinstance(percent, bool) and resets is not None:
-            record[KINDS[row["kind"]]] = {"used_percentage": float(percent), "resets_at": resets}
-    # Some plans have no five-hour window: a good weekly row and no session row at all, unlike a malformed one.
-    kinds = {row.get("kind") for row in limits if isinstance(row, dict)} if isinstance(limits, list) else set()
-    record["no_five_hour"] = record["seven_day"] is not None and "session" not in kinds
+        window = {"used_percentage": percent_of(row.get("percent")), "resets_at": epoch(row.get("resets_at"))}
+        entry = {"kind": kind, **window}
+        if kind == SCOPED:
+            entry["scope"], entry["name"] = scope_name(row.get("scope"))
+        else:
+            if record[KINDS[kind]] is not None:
+                raise ShapeError(f"the report has two {kind} rows")
+            record[KINDS[kind]] = window
+        record["rows"].append(entry)
+    if not record["rows"]:
+        raise RuntimeError("the /usage report holds no usage row this version knows")
+    record["no_five_hour"] = record["seven_day"] is not None and record["five_hour"] is None
+    record["extra_usage"] = extra_usage_of(limits_block.get("extra_usage"))
+    record["source"] = "cli"
     record["written_at"] = int(now)
     return record
 
@@ -103,23 +223,25 @@ def write_atomic(path: Path, record: dict) -> None:
         raise
 
 
+def young(record: dict | None, now: float, env: dict[str, str]) -> bool:
+    """Whether a reading was written less than MOONIE_USAGE_CACHE seconds ago."""
+    written = record.get("written_at") if record else None
+    if isinstance(written, bool) or not isinstance(written, int | float):
+        return False
+    return 0 <= now - written <= levels(env)["MOONIE_USAGE_CACHE"]
+
+
 def reading(env: dict[str, str], now: float, fetch) -> tuple[dict | None, str]:
     """(record, note): a cached reading younger than the cache window, else a fresh one."""
     path = usage_file(env)
     cached = read(path)
-    written = cached.get("written_at") if cached else None
-    if isinstance(written, int | float) and 0 <= now - written <= levels(env)["MOONIE_USAGE_CACHE"]:
+    if young(cached, now, env):
         return cached, "cached"
     try:
         answer = fetch(path.parent)
+        record = record_from_report(answer["report"], now)
     except RuntimeError as error:
         return None, str(error)
-    record = record_from_report(answer["report"], now)
-    # The report says nothing about the plan, which can happen for one reading: the last good reading stays.
-    if record["five_hour"] is None and record["seven_day"] is None:
-        return None, "the /usage answer had no usable window"
-    plan = answer.get("plan")
-    record["plan"] = plan if isinstance(plan, str) and 0 < len(plan) <= MAX_PLAN_LENGTH else None
     write_atomic(path, record)
     cost = answer.get("cost")
     note = "fresh" if cost in (0, None) else f"fresh, but the reading cost {cost} USD (expected 0)"
@@ -129,27 +251,79 @@ def reading(env: dict[str, str], now: float, fetch) -> tuple[dict | None, str]:
 # ---------------------------------------------------------------------------- state
 
 
-def live_window(record: dict, name: str, now: float) -> dict | None:
-    value = record.get(name)
+def live(value: object, now: float) -> dict | None:
+    """A window still running: a percent, and a reset time in the future or none given."""
     if not isinstance(value, dict):
         return None
-    if not isinstance(value.get("used_percentage"), int | float) or not isinstance(value.get("resets_at"), int):
+    percent = value.get("used_percentage")
+    if isinstance(percent, bool) or not isinstance(percent, int | float):
         return None
-    return value if value["resets_at"] > now else None
+    resets = value.get("resets_at")
+    if resets is None:
+        return value
+    if isinstance(resets, bool) or not isinstance(resets, int):
+        return None
+    return value if resets > now else None
+
+
+def live_window(record: dict, name: str, now: float) -> dict | None:
+    return live(record.get(name), now)
+
+
+def scoped_rows(record: dict | None) -> list[dict]:
+    rows = (record or {}).get("rows")
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if isinstance(row, dict) and row.get("kind") == SCOPED]
+
+
+def amount(value: object, currency: object) -> str | None:
+    """An amount in minor units as text in its currency, or None when it cannot be said for sure."""
+    digits = MINOR_DIGITS.get(currency) if isinstance(currency, str) else None
+    if digits is None or isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return f"{value / 10**digits:.{digits}f}"
+
+
+def extra_text(extra: dict, unknown: str, no_cap: str, decimal: str = ".") -> str:
+    """`12.34 / 50.00 USD`, `12.34 USD (no cap of its own)`, or unknown."""
+    used = amount(extra.get("used_credits"), extra.get("currency"))
+    if used is None:
+        return unknown
+    currency = extra["currency"]
+    if extra.get("monthly_limit") is None:
+        return f"{used.replace('.', decimal)} {currency} ({no_cap})"
+    cap = amount(extra["monthly_limit"], currency)
+    return f"{used.replace('.', decimal)} / {cap.replace('.', decimal)} {currency}" if cap is not None else unknown
+
+
+def window_text(value: dict) -> str:
+    if value.get("resets_at") is None:
+        return f"{value['used_percentage']:.0f}%, no reset time given"
+    reset = datetime.fromtimestamp(value["resets_at"]).strftime("%Y-%m-%d %H:%M")
+    return f"{value['used_percentage']:.0f}%, resets {reset} (local time)"
 
 
 def describe(record: dict | None, now: float, note: str) -> list[str]:
+    record = record or {}
     lines = []
-    if record and isinstance(record.get("plan"), str):
-        lines.append(f"plan: {record['plan']}")
     for name, label in zip(WINDOWS, ("five-hour", "seven-day"), strict=True):
-        value = live_window(record or {}, name, now)
+        value = live_window(record, name, now)
         if value is None:
-            no_window = name == "five_hour" and (record or {}).get("no_five_hour")
+            no_window = name == "five_hour" and record.get("no_five_hour")
             lines.append(f"{label}: none on this plan" if no_window else f"{label}: unknown")
             continue
-        reset = datetime.fromtimestamp(value["resets_at"]).strftime("%Y-%m-%d %H:%M")
-        lines.append(f"{label}: {value['used_percentage']:.0f}%, resets {reset} (local time)")
+        lines.append(f"{label}: {window_text(value)}")
+    for row in scoped_rows(record):
+        value = live(row, now)
+        lines.append(f"seven-day ({row.get('name')}): {window_text(value) if value else 'unknown'}")
+    extra = record.get("extra_usage")
+    if isinstance(extra, dict):
+        lines.append(f"extra usage: {extra_text(extra, 'unknown', 'no cap of its own')}")
+    ignored = record.get("ignored_kinds")
+    if isinstance(ignored, list) and ignored:
+        lines.append(f"ignored: limit kinds this version does not know ({', '.join(map(str, ignored))})")
     if record:
-        lines.append(f"reading: {note}, {now - record['written_at']:.0f} s old")
+        source = SOURCES.get(record.get("source"), SOURCES["cli"])
+        lines.append(f"reading: {note}, {now - record['written_at']:.0f} s old, from {source}")
     return lines

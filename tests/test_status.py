@@ -27,7 +27,7 @@ FIVE_HOUR_RESET = int(NOW + 2 * 3600)
 
 
 def failing(folder):
-    raise RuntimeError("`node` is not on the PATH")
+    raise RuntimeError("`claude` is not on the PATH")
 
 
 def run(env, argv=(), version=None, fetch=failing):
@@ -40,15 +40,24 @@ def markdown(env):
     return run(env, ["--markdown"])
 
 
-def store(env, percent=28.0, five_hour=None, plan=None):
+def store(env, percent=28.0, five_hour=None, scoped=(), extra=None, source="cli"):
+    """A /usage record as the reader writes it, in the server's order: session, week, then scoped weeks."""
+    week = {"used_percentage": percent, "resets_at": WEEKLY_RESET}
+    session = None if five_hour is None else {"used_percentage": five_hour, "resets_at": FIVE_HOUR_RESET}
+    rows = [] if session is None else [{"kind": "session", **session}]
+    rows.append({"kind": "weekly_all", **week})
+    for name, used in scoped:
+        rows.append({"kind": "weekly_scoped", "scope": "model", "name": name, **week, "used_percentage": used})
     record = {
-        "seven_day": {"used_percentage": percent, "resets_at": WEEKLY_RESET},
-        "five_hour": None if five_hour is None else {"used_percentage": five_hour, "resets_at": FIVE_HOUR_RESET},
+        "seven_day": week,
+        "five_hour": session,
+        "rows": rows,
         "no_five_hour": five_hour is None,
+        "extra_usage": extra,
+        "ignored_kinds": [],
+        "source": source,
         "written_at": int(NOW) - 12,
     }
-    if plan is not None:
-        record["plan"] = plan
     reader.usage.write_atomic(reader.usage_path(env), record)
 
 
@@ -57,13 +66,19 @@ def clock(stamp):
 
 
 def test_every_line_of_the_plain_view(env):
-    store(env, 28.0, plan="Claude Ultra")
+    store(env, 28.0)
     assert run(env) == [
-        "plan: Claude Ultra",
         "five-hour: none on this plan",
         f"seven-day: 28%, resets {clock(WEEKLY_RESET)}",
-        "reading: cached, 12 s old",
+        "reading: cached, 12 s old, from claude /usage",
     ]
+
+
+def test_the_plain_view_shows_scoped_weeks_and_extra_usage(env):
+    store(env, 28.0, scoped=[("Model A", 3.0)], extra={"used_credits": 250, "monthly_limit": None, "currency": "EUR"})
+    lines = run(env)
+    assert f"seven-day (Model A): 3%, resets {clock(WEEKLY_RESET)}" in lines
+    assert "extra usage: 2.50 EUR (no cap of its own)" in lines
 
 
 def test_a_plan_with_a_five_hour_window_shows_it(env):
@@ -72,7 +87,7 @@ def test_a_plan_with_a_five_hour_window_shows_it(env):
 
 
 def test_no_reading_says_unknown_and_why(env):
-    assert run(env) == ["usage: unknown (`node` is not on the PATH)"]
+    assert run(env) == ["usage: unknown (`claude` is not on the PATH)"]
 
 
 def test_a_failed_renewal_shows_the_last_good_reading_and_why(env):
@@ -81,19 +96,66 @@ def test_a_failed_renewal_shows_the_last_good_reading_and_why(env):
     reader.usage.write_atomic(reader.usage_path(env), {**stale, "written_at": int(NOW) - 600})
     lines = run(env)
     assert f"seven-day: 28%, resets {clock(WEEKLY_RESET)}" in lines
-    assert lines[-1] == "reading: last good reading, as this one failed: `node` is not on the PATH, 600 s old"
+    assert lines[-1] == (
+        "reading: last good reading, as this one failed: `claude` is not on the PATH, 600 s old, from claude /usage"
+    )
 
 
-def test_the_markdown_view_has_bars_and_no_diagnostics(env):
-    store(env, 28.0, plan="Claude Ultra")
+def test_the_markdown_view_has_bars_its_source_and_no_diagnostics(env):
+    store(env, 28.0)
     assert markdown(env) == [
         "## Usage",
         "",
-        "**Plan:** Claude Ultra",
-        "",
         "**Week** " + "🟩" * 4 + "⬜" * 11 + " 28%  ",
         f"resets {datetime.fromtimestamp(WEEKLY_RESET):%Y-%m-%d %H:%M} (local time)",
+        "",
+        "*Source: /usage*",
     ]
+
+
+def test_the_markdown_view_shows_every_row_in_the_servers_order(env):
+    store(env, 28.0, five_hour=53.0, scoped=[("Model A", 3.0)])
+    heads = [line for line in markdown(env) if line.startswith("**")]
+    assert [line.split(" ")[0] for line in heads] == ["**Session**", "**Week**", "**Week"]
+    assert heads[2].startswith("**Week (Model A)** " + "⬜" * 15 + " 3%")
+
+
+def test_the_markdown_view_shows_extra_usage_only_when_enabled(env):
+    store(env, 28.0, extra={"used_credits": 1234, "monthly_limit": 5000, "currency": "USD"})
+    assert "**Extra usage:** 12.34 / 50.00 USD" in markdown(env)
+    store(env, 28.0)
+    assert not any("Extra" in line for line in markdown(env))
+
+
+def test_the_markdown_view_names_the_status_line_as_its_source(env):
+    store(env, 28.0, five_hour=10.0, source="statusline")
+    assert markdown(env)[-1] == "*Source: status line*"
+
+
+def test_a_row_without_reset_time_has_no_reset_line(env):
+    store(env, 28.0)
+    record = reader.usage.read(reader.usage_path(env))
+    record["rows"][0]["resets_at"] = None
+    reader.usage.write_atomic(reader.usage_path(env), record)
+    lines = markdown(env)
+    assert lines[2] == "**Week** " + "🟩" * 4 + "⬜" * 11 + " 28%"
+    assert not any(line.startswith("resets") for line in lines)
+
+
+def test_a_row_past_its_reset_is_unknown_in_the_markdown_view(env):
+    store(env, 28.0, scoped=[("Model A", 3.0)])
+    out = io.StringIO()
+    later = {**env, "MOONIE_USAGE_CACHE": "1000000000"}
+    status.main(["--markdown"], env=later, now=WEEKLY_RESET + 1, stdout=out, fetch=failing)
+    lines = out.getvalue().splitlines()
+    assert "**Week:** unknown" in lines and "**Week (Model A):** unknown" in lines
+
+
+def test_the_markdown_view_names_kinds_it_left_out(env):
+    store(env, 28.0)
+    record = reader.usage.read(reader.usage_path(env))
+    reader.usage.write_atomic(reader.usage_path(env), {**record, "ignored_kinds": ["monthly_all"]})
+    assert "limit kinds this version does not know, left out: monthly_all" in markdown(env)
 
 
 def test_the_markdown_view_shows_a_five_hour_window_as_the_session(env):
@@ -110,7 +172,7 @@ def test_the_bars_turn_yellow_then_red_and_stop_at_full():
 
 
 def test_the_markdown_view_says_why_a_reading_is_missing(env):
-    assert markdown(env) == ["## Usage", "", "`node` is not on the PATH", "", "**Week:** unknown"]
+    assert markdown(env) == ["## Usage", "", "`claude` is not on the PATH", "", "**Week:** unknown"]
 
 
 def test_a_crash_still_prints_a_line_and_exits_zero(env, monkeypatch):
@@ -140,10 +202,9 @@ def test_a_real_process_prints_a_line_and_exits_zero(env, tmp_path):
     assert "seven-day: 28%" in result.stdout
 
 
-@pytest.mark.parametrize("plan", [None, "", 3])
-def test_no_plan_name_shows_no_plan_line(env, plan):
-    store(env, plan=plan)
-    assert not any("Claude" in line or line.startswith(("plan:", "**Plan")) for line in [*markdown(env), *run(env)])
+def test_no_view_shows_a_plan_name(env):
+    store(env)
+    assert not any(line.startswith(("plan:", "**Plan")) for line in [*markdown(env), *run(env)])
 
 
 # --------------------------------------------------------------------------- the config
@@ -175,14 +236,17 @@ def test_the_plain_view_stays_in_english_whatever_the_language(env):
 
 @pytest.mark.parametrize("name", LOCALES)
 def test_every_locale_can_be_chosen_and_shown(env, name):
-    store(env, 28.0, five_hour=53.0, plan="Claude Ultra")
+    extra = {"used_credits": 250, "monthly_limit": None, "currency": "EUR"}
+    store(env, 28.0, five_hour=53.0, scoped=[("Model A", 3.0)], extra=extra)
     assert run_config(env, f"--lang={name}") == f"lang={name}: saved"
     text = "\n".join(markdown(env))
     words = status.TEXT[name]
     assert text.startswith(f"## {words['title']}\n")
-    assert f"**{words['plan']}{words['colon']}** Claude Ultra" in text
     assert f"**{words['week']}** " in text and f"**{words['session']}** " in text
+    assert f"**{words['week']} (Model A)** " in text
     assert f"{words['resets']} " in text and f"({words['local']})" in text
+    assert f"**{words['extra']}{words['colon']}** 2{words['decimal']}50 EUR ({words['no_cap']})" in text
+    assert text.endswith(f"*{words['source']}{words['colon']} /usage*")
 
 
 @pytest.mark.parametrize(

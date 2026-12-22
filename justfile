@@ -11,19 +11,15 @@ set shell := ["python3", "recipe_shell.py"]
 default:
     @just --list --unsorted
 
-# The plan's usage; a reading older than MOONIE_USAGE_CACHE seconds is renewed first, which can take a minute
+# The plan's usage; a reading older than MOONIE_USAGE_CACHE seconds is renewed first by running claude -p /usage
 status:
     @status.py
-
-# Install the Agent SDK (pinned) at the plugin root with npm, as Claude Code does when it caches the plugin
-setup:
-    @tasks.py setup
 
 # Install the Python packages the tests and the lint need (pinned pytest and ruff) with pip, into the Python that runs the recipe
 setup-test:
     @tasks.py setup-test
 
-# Run the tests (pytest, then Node's test runner)
+# Run the tests (pytest; a fake claude stands in for the CLI, the real one is never called)
 test *ARGS:
     @tasks.py test
 

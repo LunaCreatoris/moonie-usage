@@ -1,16 +1,19 @@
-"""Read the plan usage, through the Agent SDK installed at the plugin root, and keep the last good reading.
+"""Read the plan usage by running the user's own claude CLI, and keep the last good reading.
 
-A reading younger than MOONIE_USAGE_CACHE seconds (60) is reused, so several agents asking in a row start the SDK once.
-Only one process runs the SDK at a time: the others wait for its reading. When a reading fails, the last good one is
-given instead, with its age and the reason.
+The reading runs `claude -p /usage --output-format stream-json --verbose`: Claude Code's own local /usage command,
+with the login Claude Code already has, so no model request and no token spent. It runs in the plugin's state
+folder, with no setting sources and no MCP servers, so that no project, hook or server of the user's is loaded.
 
-Personal use only: this runs the official Agent SDK on the user's own login (see the README).
+A reading younger than MOONIE_USAGE_CACHE seconds (60) is reused, so several agents asking in a row run the CLI once;
+a status-line reading (statusline.py) that young is used too, when it covers the windows the plan has. Only one
+process runs the CLI at a time: the others wait for its reading. When a reading fails, the last good one is given
+instead, with its age and the reason.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
-import json
 import os
 import shutil
 import subprocess
@@ -22,8 +25,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import usage  # noqa: E402
 from platform_dirs import user_cache_dir  # noqa: E402
 
-HERE = Path(__file__).resolve().parent
-SDK_FOLDER = Path("node_modules") / "@anthropic-ai" / "claude-agent-sdk"
 # A lock older than the reader's own time limit was left by a killed process.
 LOCK_STALE_S = usage.TIMEOUT_S + 20
 LOCK_PAUSE_S = 0.5
@@ -59,40 +60,65 @@ def lock_path(env):
     return state_dir(env) / "reading.lock"
 
 
-def fetch(folder):
-    """Run the SDK reader. usage.py's own reader wants `sdk/node_modules`; here Node resolves up to the plugin root."""
-    node = shutil.which("node")
-    if node is None:
-        raise RuntimeError("`node` is not on the PATH")
-    if not (HERE / SDK_FOLDER).is_dir():
-        raise RuntimeError("the Agent SDK is not installed: its install failed or was skipped, see the README")
+# The CLI's own flags: a local command, no session transcript, no setting source, no MCP server.
+COMMAND = (
+    "-p",
+    "/usage",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--setting-sources",
+    "",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+)
+
+
+def run_cli(folder, env=None, timeout=None):
+    """Run the claude CLI found on the PATH in `folder` and parse its /usage stream."""
+    env = dict(os.environ) if env is None else env
+    timeout = usage.TIMEOUT_S if timeout is None else timeout
+    claude = shutil.which("claude", path=env.get("PATH"))
+    if claude is None:
+        raise RuntimeError("`claude` is not on the PATH: install Claude Code, or start it from a shell that finds it")
     folder.mkdir(parents=True, exist_ok=True)
     try:
         result = subprocess.run(
-            [node, str(HERE / "sdk" / "read_usage.mjs"), str(folder)],
+            [claude, *COMMAND],
             capture_output=True,
             text=True,
             encoding="utf-8",
             errors="replace",
-            timeout=usage.TIMEOUT_S,
+            timeout=timeout,
             cwd=folder,
+            env=env,
             stdin=subprocess.DEVNULL,
         )
     except subprocess.TimeoutExpired as error:
-        raise RuntimeError(f"the SDK gave no answer within {usage.TIMEOUT_S} s") from error
+        raise RuntimeError(f"`claude -p /usage` gave no answer within {timeout:g} s") from error
     except OSError as error:
-        raise RuntimeError(f"the SDK reader could not start ({type(error).__name__})") from error
-    try:
-        answer = json.loads(result.stdout.strip().splitlines()[-1])
-        if not isinstance(answer, dict):
-            raise ValueError("not an object")
-    except (IndexError, ValueError) as error:
-        raise RuntimeError(f"unreadable SDK answer: {result.stderr.strip()[:200]}") from error
-    if answer.get("error"):
-        raise RuntimeError(f"SDK error: {answer['error']}")
-    if not answer.get("report"):
-        raise RuntimeError("the /usage answer carried no usage report (not a claude.ai plan, or its shape changed)")
-    return answer
+        raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
+    if result.returncode != 0:
+        detail = " ".join(result.stderr.split())[:200]
+        raise RuntimeError(f"`claude -p /usage` exited with code {result.returncode}: {detail or 'no message'}")
+    return usage.parse_stream(result.stdout)
+
+
+def statusline_path(env):
+    return state_dir(env) / "statusline.json"
+
+
+def covers(feed, last):
+    """Whether a status-line reading holds the windows the plan has: the week, and the five hours unless the last
+    /usage reading said the plan has none."""
+    if not isinstance(feed, dict) or feed.get("seven_day") is None:
+        return False
+    return feed.get("five_hour") is not None or bool((last or {}).get("no_five_hour"))
+
+
+def newest(*records):
+    found = [record for record in records if isinstance(record, dict) and isinstance(record.get("written_at"), int)]
+    return max(found, key=lambda record: record["written_at"]) if found else None
 
 
 def take_lock(path):
@@ -113,9 +139,18 @@ def take_lock(path):
         return False
 
 
-def current(env, clock=time.time, fetch=fetch, sleep=time.sleep):
+def current(env, clock=time.time, fetch=None, sleep=time.sleep):
     """(record, note): a reading younger than the cache window, else a fresh one, else the last good one."""
+    if fetch is None:
+        fetch = functools.partial(run_cli, env=env)
     usage_env = {**env, "MOONIE_USAGE_FILE": str(usage_path(env))}
+    last = usage.read(usage_path(env))
+    if usage.young(last, clock(), env):
+        return last, "cached"
+    feed = usage.read(statusline_path(env))
+    if usage.young(feed, clock(), env) and covers(feed, last):
+        no_five_hour = feed.get("five_hour") is None and bool((last or {}).get("no_five_hour"))
+        return {**feed, "no_five_hour": no_five_hour}, "cached"
     lock = lock_path(env)
     deadline = clock() + LOCK_STALE_S
     # Another process is reading: its reading lands in the cache, which the next try reuses.
@@ -130,7 +165,7 @@ def current(env, clock=time.time, fetch=fetch, sleep=time.sleep):
             lock.rmdir()
         if record is not None:
             return record, note
-        last = usage.read(usage_path(env))
-        return (last, f"last good reading, as this one failed: {note}") if last else (None, note)
-    last = usage.read(usage_path(env))
-    return (last, "last good reading, as another reading is still running") if last else (None, "no reading yet")
+        good = newest(usage.read(usage_path(env)), feed)
+        return (good, f"last good reading, as this one failed: {note}") if good else (None, note)
+    good = newest(usage.read(usage_path(env)), feed)
+    return (good, "last good reading, as another reading is still running") if good else (None, "no reading yet")

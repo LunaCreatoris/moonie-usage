@@ -1,4 +1,4 @@
-"""The plugin's tasks: install what it needs, test, lint, check the changelog and validate it.
+"""The plugin's tasks: install the test tools, test, lint, check the changelog and validate it.
 
 Needs nothing outside this folder.
 """
@@ -13,25 +13,12 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 
 
-def setup() -> int:
-    npm = shutil.which("npm")
-    if npm is None:
-        print("setup: `npm` is not on the PATH: install Node.js first", file=sys.stderr)
-        return 1
-    return subprocess.call([npm, "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=HERE)
-
-
 def setup_test() -> int:
     return subprocess.call([sys.executable, "-m", "pip", "install", "-r", "requirements.txt"], cwd=HERE)
 
 
 def test(extra: list[str]) -> int:
-    code = subprocess.call([sys.executable, "-m", "pytest", str(HERE / "tests"), *extra], cwd=HERE)
-    node = shutil.which("node")
-    if node is None:
-        print("test: `node` is not on the PATH, the Node tests cannot run", file=sys.stderr)
-        return code or 1
-    return code or subprocess.call([node, "--test", *map(str, sorted((HERE / "tests").glob("*.test.mjs")))], cwd=HERE)
+    return subprocess.call([sys.executable, "-m", "pytest", str(HERE / "tests"), *extra], cwd=HERE)
 
 
 def lint() -> int:
@@ -57,8 +44,6 @@ def changelog_check() -> int:
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     task = argv[:1]
-    if task == ["setup"]:
-        return setup()
     if task == ["setup-test"]:
         return setup_test()
     if task == ["lint"]:
@@ -72,7 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     if task == ["ci"]:
         return test([]) or lint() or changelog_check() or validate()
     print(
-        "usage: tasks.py setup | test [-- pytest arguments] | setup-test | lint | changelog-check | validate | ci",
+        "usage: tasks.py test [-- pytest arguments] | setup-test | lint | changelog-check | validate | ci",
         file=sys.stderr,
     )
     return 2
