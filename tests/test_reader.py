@@ -573,7 +573,8 @@ import json, os, sys
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
-names = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "KEPT")
+names = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
+names += ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "KEPT"]
 (here / "seen.json").write_text(json.dumps({name: os.environ.get(name) for name in names}), encoding="utf-8")
 sys.stdout.write((here / "answer.txt").read_text(encoding="utf-8"))
 """
@@ -582,13 +583,21 @@ sys.stdout.write((here / "answer.txt").read_text(encoding="utf-8"))
 def test_the_cli_runs_without_the_variables_that_would_skip_the_claude_ai_login(env, claude):
     (claude.folder / "fake_claude.py").write_text(CHILD_ENV_FAKE, encoding="utf-8")
     (claude.folder / "answer.txt").write_text(scoped_stream(), encoding="utf-8")
-    env.update(ANTHROPIC_API_KEY="k", ANTHROPIC_AUTH_TOKEN="t", CLAUDECODE="1", CLAUDE_CODE_ENTRYPOINT="cli", KEPT="1")
+    env.update(
+        ANTHROPIC_API_KEY="k",
+        ANTHROPIC_AUTH_TOKEN="t",
+        ANTHROPIC_BASE_URL="https://proxy.invalid",
+        CLAUDECODE="1",
+        CLAUDE_CODE_ENTRYPOINT="cli",
+        KEPT="1",
+    )
     record, note = reader.current(env, lambda: NOW)
     assert note == "fresh", note
     seen = json.loads((claude.folder / "seen.json").read_text(encoding="utf-8"))
     assert seen == {
         "ANTHROPIC_API_KEY": None,
         "ANTHROPIC_AUTH_TOKEN": None,
+        "ANTHROPIC_BASE_URL": None,
         "CLAUDECODE": None,
         "CLAUDE_CODE_ENTRYPOINT": None,
         "KEPT": "1",
@@ -816,3 +825,51 @@ def test_two_readings_started_at_once_run_the_cli_once(env, claude):
     outputs = [process.communicate(timeout=60)[0].decode("utf-8") for process in readings]
     assert len(claude.calls()) == 1, outputs
     assert all("seven-day: 69%" in output for output in outputs), outputs
+
+
+# ---------------------------------------------------------------------- the CLI's output and helpers, bounded
+
+# A fake claude that starts a helper of its own, then answers and exits 0: the helper beats a heartbeat file until
+# it is killed, or until a stop file appears.
+HELPER_FAKE = ORPHAN_FAKE.replace("time.sleep(30)", "sys.stdout.write((here / 'answer.txt').read_text())")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows keeps the helpers of a CLI that exited: see decision D7")
+def test_a_successful_reading_leaves_no_helper_of_the_cli_behind(env, claude, tmp_path):
+    (claude.folder / "fake_claude.py").write_text(HELPER_FAKE, encoding="utf-8")
+    (claude.folder / "answer.txt").write_text(scoped_stream(), encoding="utf-8")
+    beat = claude.folder / "heartbeat"
+    try:
+        answer = reader.run_cli(tmp_path / "work", env)
+        assert answer["report"]["rate_limits"]["limits"][0]["percent"] == 69
+        time.sleep(0.5)
+        before = beat.read_text(encoding="utf-8") if beat.exists() else None
+        time.sleep(1.0)
+        after = beat.read_text(encoding="utf-8") if beat.exists() else None
+        assert before == after, "a helper of the claude that answered is still running"
+    finally:
+        (claude.folder / "stop").write_text("", encoding="utf-8")
+
+
+FLOOD_FAKE = """
+import sys
+chunk = "x" * 65536
+for _ in range(100000):
+    sys.stdout.write(chunk)
+"""
+
+
+def test_a_cli_that_prints_without_end_is_stopped_at_the_output_cap(env, claude, tmp_path, monkeypatch):
+    (claude.folder / "fake_claude.py").write_text(FLOOD_FAKE, encoding="utf-8")
+    monkeypatch.setattr(reader, "OUTPUT_CAP_BYTES", 1024 * 1024)
+    started = time.monotonic()
+    with pytest.raises(RuntimeError, match="printed more than 1 MiB"):
+        reader.run_cli(tmp_path / "work", env, timeout=30)
+    assert time.monotonic() - started < 20
+
+
+def test_a_cli_that_printed_past_the_output_cap_and_exited_is_refused(env, claude, tmp_path, monkeypatch):
+    claude.answer(scoped_stream() + " " * 4096)
+    monkeypatch.setattr(reader, "OUTPUT_CAP_BYTES", 1024)
+    with pytest.raises(RuntimeError, match="printed more than"):
+        reader.run_cli(tmp_path / "work", env)

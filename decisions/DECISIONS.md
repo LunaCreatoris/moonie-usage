@@ -120,6 +120,21 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   the child only. With a key, a token or a cloud provider set, the CLI signs in with that and `/usage` has no plan to
   show; the two session markers would have it believe it runs nested inside the caller's session.
   `CLAUDE_CODE_OAUTH_TOKEN` stays: it is a claude.ai login, the only one some machines have.
+- **The CLI's output is capped at 16 MiB** (`OUTPUT_CAP_BYTES`): its size is checked every 50 ms while it runs, and
+  past the cap its tree is killed and the reading fails with that reason, so a runaway CLI cannot fill the disk or
+  the memory. A `/usage` answer is a few kilobytes.
+- **Helpers are killed after a normal exit too, on POSIX only** (`kill_leftovers`): the CLI's session keeps its id
+  while any member lives, so `killpg` can only hit the CLI's own helpers. Not on Windows: once the CLI has exited,
+  its process id can be reused at once, and `taskkill /T` would stop an unrelated process; a job object would do it
+  safely (ROADMAP). The test of it skips on Windows with that reason.
+- **`ANTHROPIC_BASE_URL` is dropped from the CLI's environment** as well: it redirects the CLI to another server
+  (a proxy or another provider), which has no claude.ai plan to report.
+- **The PATH search survives odd entries**: an entry starting with `~` is expanded (as a shell does), and an entry
+  whose folder cannot be searched (`is_file` raising `PermissionError`) is skipped rather than ending the search.
+- **Output files that cannot be made** (a full or read-only folder) fail the reading with the reason, so the last
+  good reading is given, like any other failed reading.
+- **The last good reading has numbers**: a reading whose windows were all rejected (D8) never wins over an older one
+  with real percents; among readings alike, one dated in the past wins over one dated in the future.
 - **A CLI that exits 0 with only an error on stderr** reports that error (trimmed, 200 characters), not the login
   hint.
 - **Writes that fail do not lose the reading.** A fresh reading that cannot be stored is still given, its note says
@@ -130,7 +145,8 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   A reading dated in the future (clock skew, a corrupted file) is the last good one only when there is no other, and
   its age shows as 0, never negative.
 
-Undoing it means going back to `subprocess.run` with pipes, `shutil.which` and the caller's environment as is.
+Undoing it means going back to `subprocess.run` with pipes, `shutil.which`, the caller's environment as is, and an
+unbounded output.
 
 ## D8. Odd values in a report, the status line or the cache never take a view down (2026-12-22)
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import math
 import os
 import shutil
 import signal
@@ -36,12 +37,17 @@ OLD_LOCK = "reading.lock"
 # How long a killed CLI's process tree gets to go, and how much of its error output a note keeps.
 KILL_WAIT_S = 5
 DETAIL_LENGTH = 200
+# A /usage answer is a few kilobytes: past this much output, the CLI is stopped and the reading fails.
+OUTPUT_CAP_BYTES = 16 * 1024 * 1024
+# How often a running CLI's output size is checked.
+POLL_S = 0.05
 # Variables that would make the CLI sign in with something else than the claude.ai login, which alone shows the
-# plan's usage, or believe it runs inside another Claude Code session. They are dropped from the CLI's environment
-# only, never from the caller's.
+# plan's usage, send its requests to another server, or believe it runs inside another Claude Code session. They are
+# dropped from the CLI's environment only, never from the caller's.
 CHILD_ENV_DROPPED = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
     "CLAUDECODE",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_USE_BEDROCK",
@@ -113,10 +119,16 @@ def find_claude(env):
         entry = entry.strip().strip('"')
         if not entry:
             continue
+        # A shell expands a leading ~ when it searches the PATH; so does this.
+        entry = os.path.expanduser(entry) if entry.startswith("~") else entry
         for name in names:
             candidate = Path(os.path.abspath(entry)) / name
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate)
+            try:
+                if candidate.is_file() and os.access(candidate, os.X_OK):
+                    return str(candidate)
+            except OSError:
+                # A folder that cannot be searched (no permission, a mount gone stale): on to the next entry.
+                continue
     return None
 
 
@@ -144,6 +156,11 @@ if os.name == "nt":
         )
         process.kill()
 
+    def kill_leftovers(process):
+        # Not on Windows: once the CLI has exited, its process id can be given to an unrelated process at once, and
+        # taskkill /T would stop that one. A job object would do it (ROADMAP).
+        pass
+
 else:
     TREE_OPTIONS = {"start_new_session": True}
 
@@ -153,47 +170,89 @@ else:
         except OSError:
             process.kill()
 
+    def kill_leftovers(process):
+        # The CLI's session keeps its id while any helper of it lives, so no unrelated process can be hit; with
+        # none left, killpg finds nothing.
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except OSError:
+            pass
+
 
 def output_of(handle):
     handle.seek(0)
-    return handle.read().decode("utf-8", errors="replace")
+    return handle.read(OUTPUT_CAP_BYTES + 1).decode("utf-8", errors="replace")
+
+
+def too_much():
+    return RuntimeError(
+        f"`claude -p /usage` printed more than {OUTPUT_CAP_BYTES / 2**20:g} MiB, far more than a /usage answer"
+    )
+
+
+def size_of(handle):
+    return os.fstat(handle.fileno()).st_size
+
+
+def stop(process):
+    kill_tree(process)
+    try:
+        process.wait(timeout=KILL_WAIT_S)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def wait_for(process, out, timeout):
+    """The CLI's exit code; RuntimeError, with its tree killed, past the time limit or the output cap."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return process.wait(timeout=max(0.0, min(POLL_S, deadline - time.monotonic())))
+        except subprocess.TimeoutExpired as error:
+            if size_of(out) > OUTPUT_CAP_BYTES:
+                stop(process)
+                raise too_much() from error
+            if time.monotonic() >= deadline:
+                stop(process)
+                raise RuntimeError(f"`claude -p /usage` gave no answer within {timeout:g} s") from error
 
 
 def run_cli(folder, env=None, timeout=None):
     """Run the claude CLI found on the PATH in `folder` and parse its /usage stream.
 
     Its output goes to temporary files, not pipes: a helper the CLI leaves behind cannot then hold a pipe open and
-    keep the reader waiting. On a timeout its whole process tree is killed.
+    keep the reader waiting. On a timeout, or past OUTPUT_CAP_BYTES of output, its whole process tree is killed;
+    after a normal exit, the helpers it left are (kill_leftovers).
     """
     env = dict(os.environ) if env is None else env
     timeout = usage.TIMEOUT_S if timeout is None else timeout
     claude = find_claude(env)
     if claude is None:
         raise RuntimeError("`claude` is not on the PATH: install Claude Code, or start it from a shell that finds it")
-    folder.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
-        try:
-            process = subprocess.Popen(
-                [claude, *COMMAND],
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=err,
-                cwd=folder,
-                env=child_env(env),
-                **TREE_OPTIONS,
-            )
-        except OSError as error:
-            raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
-        try:
-            code = process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired as error:
-            kill_tree(process)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
             try:
-                process.wait(timeout=KILL_WAIT_S)
-            except subprocess.TimeoutExpired:
-                pass
-            raise RuntimeError(f"`claude -p /usage` gave no answer within {timeout:g} s") from error
-        stdout, stderr = output_of(out), output_of(err)
+                process = subprocess.Popen(
+                    [claude, *COMMAND],
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=err,
+                    cwd=folder,
+                    env=child_env(env),
+                    **TREE_OPTIONS,
+                )
+            except OSError as error:
+                raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
+            code = wait_for(process, out, timeout)
+            kill_leftovers(process)
+            if size_of(out) > OUTPUT_CAP_BYTES:
+                raise too_much()
+            stdout, stderr = output_of(out), output_of(err)
+    except OSError as error:
+        raise RuntimeError(
+            f"the CLI's output could not be kept in {folder} ({error.strerror or type(error).__name__})"
+        ) from error
     detail = " ".join(stderr.split())[:DETAIL_LENGTH]
     if code != 0:
         raise RuntimeError(f"`claude -p /usage` exited with code {code}: {detail or 'no message'}")
@@ -214,8 +273,21 @@ def covers(feed, last, now):
     return usage.live(feed.get("five_hour"), now) is not None or bool((last or {}).get("no_five_hour"))
 
 
+def has_numbers(record):
+    """Whether a reading holds at least one window with a percent: one whose windows were all rejected shows nothing."""
+    windows = [record.get("five_hour"), record.get("seven_day")]
+    if isinstance(record.get("rows"), list):
+        windows += record["rows"]
+    for window in windows:
+        percent = window.get("used_percentage") if isinstance(window, dict) else None
+        if isinstance(percent, int | float) and not isinstance(percent, bool) and math.isfinite(percent):
+            return True
+    return False
+
+
 def newest(now, *records):
-    """The newest reading; one dated in the future (clock skew, a corrupted file) only when there is no other."""
+    """The newest reading, preferring one with numbers over one without, then one dated in the past over one dated in
+    the future (clock skew, a corrupted file)."""
     found = [
         record
         for record in records
@@ -223,8 +295,9 @@ def newest(now, *records):
         and isinstance(record.get("written_at"), int)
         and not isinstance(record["written_at"], bool)
     ]
-    past = [record for record in found if record["written_at"] <= now]
-    return max(past or found, key=lambda record: record["written_at"]) if found else None
+    if not found:
+        return None
+    return max(found, key=lambda record: (has_numbers(record), record["written_at"] <= now, record["written_at"]))
 
 
 def clear_old_locks(env):

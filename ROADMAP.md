@@ -10,6 +10,9 @@ What is deferred, and why. Each item says what it is and the reason it waits.
 
 ### Minor
 
+- **Helpers of a CLI that answered, on Windows**: a job object would let them be stopped once the CLI exits; until
+  then only a timeout stops them there, as a process id can be reused at once (decision D7).
+
 - **The plan name**, if Claude Code's `/usage` stream gives it again: dropped with the Agent SDK (decision D5).
 - **Model-scoped limits from the status line**, once Claude Code passes them to the status-line command: until then a
   status-line reading shows the five-hour and weekly windows only (decision D6).
