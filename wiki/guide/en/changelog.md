@@ -160,6 +160,9 @@ command and setting names of that time.
 - A counted rate below a tenth of the default is not believed: the default is used, and the status says why.
 - Damaged, rewritten, vanished or oversized transcript data no longer opens the gate or loses the count: it is read
   again, or reads as `unknown` rather than 0.
+- Under the `repo` scope, a repository's count includes its subfolders and worktrees, whatever folder inside it you
+  work from.
+- Refreshes after each tool no longer pile up: one reads the transcripts, and the others use its result.
 
 ## 0.1.0 - 2026-11-02 {#v0-1-0}
 
@@ -171,7 +174,11 @@ command and setting names of that time.
 - A usage gate: new agents are denied at 95% of the session limit or of the weekly window, with a warning at 70% and
   when the state is unknown; running agents are told once to wrap up at a stop. `#usage-bypass` and
   `LUNA_USAGE_BYPASS=1` open the gate.
-- 12-hour sessions aligned on the weekly reset, with a session limit that adjusts itself to what is left of the week,
-  or a fixed one with `LUNA_USAGE_SESSION_LIMIT`.
+- 12-hour sessions aligned on the weekly reset, so that a week is exactly 14 sessions and the last one ends at the
+  reset. To start sessions at fixed local hours instead, set `LUNA_USAGE_SESSION_ANCHORS`, such as `0,12`.
+- A session limit that adjusts itself to what is left of the week, or a fixed one with `LUNA_USAGE_SESSION_LIMIT`.
+  `LUNA_USAGE_SESSION_FALLBACK` sets the limit used while the adjusted one cannot be worked out, and
+  `LUNA_USAGE_WEEK_TOKENS` the tokens of a whole week, used while the local count cannot measure it.
+- The tokens spent since the start of the weekly window are counted too, over every repository.
 - At a stop, a message to the orchestrator is warned rather than denied, so a wrap-up report or a resume note still
   reaches it.
