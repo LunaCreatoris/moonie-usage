@@ -1,0 +1,136 @@
+"""statusline.py: the optional status line that feeds the reading with Claude Code's rate_limits."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from conftest import NOW
+
+import reader
+import status
+import statusline
+
+HERE = Path(__file__).resolve().parents[1]
+FIVE_HOUR_RESET = int(NOW + 2 * 3600)
+WEEKLY_RESET = int(NOW + 3 * 24 * 3600)
+
+
+def payload(five_hour=23.5, seven_day=41.2, **extra):
+    limits = {}
+    if five_hour is not None:
+        limits["five_hour"] = {"used_percentage": five_hour, "resets_at": FIVE_HOUR_RESET}
+    if seven_day is not None:
+        limits["seven_day"] = {"used_percentage": seven_day, "resets_at": WEEKLY_RESET}
+    other = {"model": {"display_name": "Model A"}, "workspace": {"current_dir": "somewhere"}}
+    return {**other, "rate_limits": limits, **extra}
+
+
+def feed(env, data, now=NOW, version=None):
+    out = io.StringIO()
+    text = data if isinstance(data, str) else json.dumps(data)
+    assert statusline.main(io.StringIO(text), out, env, now, version) == 0
+    return out.getvalue()
+
+
+def test_both_windows_are_written_with_their_time_and_printed(env):
+    assert feed(env, payload()) == "5h 24% · 7d 41%\n"
+    record = reader.usage.read(reader.statusline_path(env))
+    assert record == {
+        "rows": [
+            {"kind": "session", "used_percentage": 23.5, "resets_at": FIVE_HOUR_RESET},
+            {"kind": "weekly_all", "used_percentage": 41.2, "resets_at": WEEKLY_RESET},
+        ],
+        "source": "statusline",
+        "written_at": int(NOW),
+        "five_hour": {"used_percentage": 23.5, "resets_at": FIVE_HOUR_RESET},
+        "seven_day": {"used_percentage": 41.2, "resets_at": WEEKLY_RESET},
+    }
+
+
+def test_only_rate_limits_are_kept_from_the_input(env):
+    feed(env, payload())
+    text = reader.statusline_path(env).read_text(encoding="utf-8")
+    assert "Model A" not in text and "somewhere" not in text
+
+
+def test_a_missing_window_is_left_out(env):
+    assert feed(env, payload(five_hour=None)) == "7d 41%\n"
+    record = reader.usage.read(reader.statusline_path(env))
+    assert record["five_hour"] is None and [row["kind"] for row in record["rows"]] == ["weekly_all"]
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"model": {}},
+        {"rate_limits": None},
+        {"rate_limits": {}},
+        payload(five_hour=None, seven_day=None),
+        "not json",
+        "",
+        "[]",
+    ],
+)
+def test_no_window_writes_nothing_and_says_so(env, data):
+    assert feed(env, data) == "usage: no rate limits in this session yet\n"
+    assert not reader.statusline_path(env).exists()
+
+
+@pytest.mark.parametrize(
+    "window",
+    [
+        {"used_percentage": "41", "resets_at": WEEKLY_RESET},
+        {"used_percentage": True, "resets_at": WEEKLY_RESET},
+        {"used_percentage": -3, "resets_at": WEEKLY_RESET},
+        {"used_percentage": 41},
+        {"used_percentage": 41, "resets_at": "tomorrow"},
+        {"used_percentage": 41, "resets_at": 0},
+        {"used_percentage": float("nan"), "resets_at": WEEKLY_RESET},
+        [41],
+    ],
+)
+def test_a_malformed_window_is_dropped_rather_than_guessed(env, window):
+    data = {"rate_limits": {"seven_day": window}}
+    assert feed(env, data) == "usage: no rate limits in this session yet\n"
+
+
+def test_an_old_python_prints_unknown_and_writes_nothing(env):
+    assert feed(env, payload(), version=(3, 9)) == "usage: unknown (it needs Python 3.10)\n"
+    assert not reader.statusline_path(env).exists()
+
+
+def test_a_fresh_status_line_reading_feeds_the_usage_view(env):
+    feed(env, payload())
+
+    def no_cli(folder):
+        raise AssertionError("the CLI must not run while the status line reading is fresh")
+
+    out = io.StringIO()
+    status.main(["--markdown"], env=env, now=NOW + 5, stdout=out, fetch=no_cli)
+    lines = out.getvalue().splitlines()
+    assert lines[2].startswith("**Session** ") and lines[2].endswith(" 24%  ")
+    assert lines[-1] == "*Source: status line*"
+    out = io.StringIO()
+    status.main([], env=env, now=NOW + 5, stdout=out, fetch=no_cli)
+    assert out.getvalue().splitlines()[-1] == "reading: cached, 5 s old, from the status line"
+
+
+def test_a_real_process_reads_stdin_and_exits_zero(env):
+    result = subprocess.run(
+        [sys.executable, "-B", str(HERE / "statusline.py")],
+        input=json.dumps(payload()),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, **env, "PYTHONIOENCODING": "utf-8"},
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "5h 24% · 7d 41%\n"
+    assert reader.statusline_path(env).is_file()
