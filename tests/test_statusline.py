@@ -1,4 +1,4 @@
-"""statusline.py: the optional status line that feeds the reading with Claude Code's rate_limits."""
+"""statusline.py: the optional status line whose rate_limits are the reading's fallback, never a source of its own."""
 
 from __future__ import annotations
 

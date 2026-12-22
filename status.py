@@ -1,6 +1,7 @@
 """Print the plan usage: every limit row (five-hour, weekly, model-scoped), extra usage when on, and the reading.
 
-Usage: just status       (a reading older than MOONIE_USAGE_CACHE seconds is renewed first, which can take a minute)
+Usage: just status       (a reading older than MOONIE_USAGE_CACHE seconds is renewed first: usually a few
+                         seconds, never past reader.py's BUDGET_S, just under two minutes)
 
 `--markdown` gives the short view the skill shows: progress bars, in the language `config.py` sets.
 

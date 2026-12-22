@@ -118,10 +118,11 @@ test, and the status-line reading of `reader.current`.
   state folder, where a relative path names nothing, and a `claude` dropped in the current folder must not run.
 - **A relative `CLAUDE_CONFIG_DIR` is made absolute** before it names the state folder and before it reaches the
   CLI, which runs in another folder. An absolute one is kept as written, so existing state folders keep their name.
-- **The CLI's environment drops `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDECODE`,
-  `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`**, in
-  the child only. With a key, a token or a cloud provider set, the CLI signs in with that and `/usage` has no plan to
-  show; the two session markers would have it believe it runs nested inside the caller's session.
+- **The CLI's environment drops `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, `CLAUDECODE`,
+  `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`**
+  (`CHILD_ENV_DROPPED`), in the child only. With a key, a token, another API endpoint or a cloud provider set, the
+  CLI signs in with that and `/usage` has no plan to show; the two session markers would have it believe it runs
+  nested inside the caller's session.
   `CLAUDE_CODE_OAUTH_TOKEN` stays: it is a claude.ai login, the only one some machines have.
 - **The CLI's environment sets `DISABLE_AUTOUPDATER=1`** (`CHILD_ENV_SET`), in the child only, whatever the caller
   had: a reading must not start an update of Claude Code, which would slow it past its time limit or leave an
