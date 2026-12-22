@@ -1,0 +1,16 @@
+{
+  "name": "moonie-usage",
+  "owner": {
+    "name": "LunaCreatoris"
+  },
+  "metadata": {
+    "description": "Moonie-Usage: a Claude Code plugin that reads the plan's usage, for personal use."
+  },
+  "plugins": [
+    {
+      "name": "moonie-usage",
+      "source": "./",
+      "description": "Lets Claude and its agents read the plan's usage: the weekly window, and the five-hour one when the plan has one."
+    }
+  ]
+}

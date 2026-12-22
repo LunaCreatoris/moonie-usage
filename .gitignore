@@ -1,0 +1,18 @@
+# Dependencies installed by `just setup`, or by Claude Code when it caches the plugin
+node_modules/
+
+# Python caches
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+
+# Leftovers of files deleted while still open on a network share
+.smbdelete*
+
+# Agent worktrees and the coordination register
+.worktrees/
+.coordination/
+
+# macOS folder metadata
+.DS_Store

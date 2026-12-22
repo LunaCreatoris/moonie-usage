@@ -1,0 +1,285 @@
+"""status.py's output, the config that sets its language, and the skill that shows it."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime
+from pathlib import Path
+
+import pytest
+from conftest import NOW
+
+import config
+import reader
+import status
+
+HERE = Path(__file__).resolve().parents[1]
+LOCALES = sorted(
+    "ar_SA da_DK de_DE el_GR en_GB es_ES fi_FI fr_FR ga_IE hi_IN it_IT ja_JP ko_KR "
+    "nb_NO nl_BE nl_NL pl_PL pt_PT sv_SE uk_UA vi_VN zh_CN zh_HK zh_TW".split()
+)
+WEEKLY_RESET = int(NOW + 3 * 24 * 3600)
+FIVE_HOUR_RESET = int(NOW + 2 * 3600)
+
+
+def failing(folder):
+    raise RuntimeError("`node` is not on the PATH")
+
+
+def run(env, argv=(), version=None, fetch=failing):
+    out = io.StringIO()
+    assert status.main(list(argv), env=env, now=NOW, version=version, stdout=out, fetch=fetch) == 0
+    return out.getvalue().splitlines()
+
+
+def markdown(env):
+    return run(env, ["--markdown"])
+
+
+def store(env, percent=28.0, five_hour=None, plan=None):
+    record = {
+        "seven_day": {"used_percentage": percent, "resets_at": WEEKLY_RESET},
+        "five_hour": None if five_hour is None else {"used_percentage": five_hour, "resets_at": FIVE_HOUR_RESET},
+        "no_five_hour": five_hour is None,
+        "written_at": int(NOW) - 12,
+    }
+    if plan is not None:
+        record["plan"] = plan
+    reader.usage.write_atomic(reader.usage_path(env), record)
+
+
+def clock(stamp):
+    return datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M") + " (local time)"
+
+
+def test_every_line_of_the_plain_view(env):
+    store(env, 28.0, plan="Claude Ultra")
+    assert run(env) == [
+        "plan: Claude Ultra",
+        "five-hour: none on this plan",
+        f"seven-day: 28%, resets {clock(WEEKLY_RESET)}",
+        "reading: cached, 12 s old",
+    ]
+
+
+def test_a_plan_with_a_five_hour_window_shows_it(env):
+    store(env, 28.0, five_hour=53.0)
+    assert f"five-hour: 53%, resets {clock(FIVE_HOUR_RESET)}" in run(env)
+
+
+def test_no_reading_says_unknown_and_why(env):
+    assert run(env) == ["usage: unknown (`node` is not on the PATH)"]
+
+
+def test_a_failed_renewal_shows_the_last_good_reading_and_why(env):
+    store(env, 28.0)
+    stale = json.loads(reader.usage_path(env).read_text(encoding="utf-8"))
+    reader.usage.write_atomic(reader.usage_path(env), {**stale, "written_at": int(NOW) - 600})
+    lines = run(env)
+    assert f"seven-day: 28%, resets {clock(WEEKLY_RESET)}" in lines
+    assert lines[-1] == "reading: last good reading, as this one failed: `node` is not on the PATH, 600 s old"
+
+
+def test_the_markdown_view_has_bars_and_no_diagnostics(env):
+    store(env, 28.0, plan="Claude Ultra")
+    assert markdown(env) == [
+        "## Usage",
+        "",
+        "**Plan:** Claude Ultra",
+        "",
+        "**Week** " + "🟩" * 4 + "⬜" * 11 + " 28%  ",
+        f"resets {datetime.fromtimestamp(WEEKLY_RESET):%Y-%m-%d %H:%M} (local time)",
+    ]
+
+
+def test_the_markdown_view_shows_a_five_hour_window_as_the_session(env):
+    store(env, 28.0, five_hour=80.0)
+    text = "\n".join(markdown(env))
+    assert "**Session** " + "🟨" * 12 + "⬜" * 3 + " 80%  " in text
+
+
+def test_the_bars_turn_yellow_then_red_and_stop_at_full():
+    assert status.bar(10) == "🟩" * 2 + "⬜" * 13
+    assert status.bar(70).startswith("🟨")
+    assert status.bar(95).startswith("🟥")
+    assert status.bar(150) == "🟥" * 15
+
+
+def test_the_markdown_view_says_why_a_reading_is_missing(env):
+    assert markdown(env) == ["## Usage", "", "`node` is not on the PATH", "", "**Week:** unknown"]
+
+
+def test_a_crash_still_prints_a_line_and_exits_zero(env, monkeypatch):
+    def boom(*args):
+        raise ValueError("boom")
+
+    monkeypatch.setattr(reader, "current", boom)
+    assert run(env) == ["usage: unknown (boom)"]
+
+
+def test_an_old_python_prints_unknown_with_the_reason(env):
+    (line,) = run(env, version=(3, 9))
+    assert line.startswith("usage: unknown (") and "Python 3.10" in line and "Python 3.9" in line
+
+
+def test_a_real_process_prints_a_line_and_exits_zero(env, tmp_path):
+    store(env, 28.0)
+    result = subprocess.run(
+        [sys.executable, "-B", str(HERE / "status.py")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, **env, "PYTHONIOENCODING": "utf-8", "MOONIE_USAGE_CACHE": "1000000000"},
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "seven-day: 28%" in result.stdout
+
+
+@pytest.mark.parametrize("plan", [None, "", 3])
+def test_no_plan_name_shows_no_plan_line(env, plan):
+    store(env, plan=plan)
+    assert not any("Claude" in line or line.startswith(("plan:", "**Plan")) for line in [*markdown(env), *run(env)])
+
+
+# --------------------------------------------------------------------------- the config
+
+
+def run_config(env, *argv):
+    out = io.StringIO()
+    assert config.main(list(argv), env=env, stdout=out) == 0
+    return out.getvalue().strip()
+
+
+def test_config_saves_the_language_and_the_view_follows(env):
+    store(env, 28.0)
+    assert run_config(env) == "lang=en_GB"
+    assert run_config(env, "--lang=fr") == "lang=fr_FR: saved"
+    assert run_config(env) == "lang=fr_FR"
+    text = "\n".join(markdown(env))
+    assert text.startswith("## Consommation\n")
+    assert "**Semaine**" in text and "(heure locale)" in text and "resets" not in text
+    assert run_config(env, "--lang=en") == "lang=en_GB: saved"
+    assert markdown(env)[0] == "## Usage"
+
+
+def test_the_plain_view_stays_in_english_whatever_the_language(env):
+    store(env)
+    run_config(env, "--lang=fr")
+    assert run(env)[1].startswith("seven-day: ")
+
+
+@pytest.mark.parametrize("name", LOCALES)
+def test_every_locale_can_be_chosen_and_shown(env, name):
+    store(env, 28.0, five_hour=53.0, plan="Claude Ultra")
+    assert run_config(env, f"--lang={name}") == f"lang={name}: saved"
+    text = "\n".join(markdown(env))
+    words = status.TEXT[name]
+    assert text.startswith(f"## {words['title']}\n")
+    assert f"**{words['plan']}{words['colon']}** Claude Ultra" in text
+    assert f"**{words['week']}** " in text and f"**{words['session']}** " in text
+    assert f"{words['resets']} " in text and f"({words['local']})" in text
+
+
+@pytest.mark.parametrize(
+    ("short", "name"),
+    [
+        ("en", "en_GB"),
+        ("nl", "nl_NL"),
+        ("zh", "zh_CN"),
+        ("fr", "fr_FR"),
+        ("de", "de_DE"),
+        ("ja", "ja_JP"),
+        ("uk", "uk_UA"),
+    ],
+)
+def test_a_short_name_means_one_locale(short, name):
+    assert config.locale(short) == name
+
+
+@pytest.mark.parametrize(
+    "argv", [["--lang=xx"], ["--lang="], ["--lang=fr", "--lang=en"], ["fr"], ["--lang=FR"], ["--lang=_"]]
+)
+def test_config_refuses_anything_else_and_keeps_the_choice(env, argv):
+    run_config(env, "--lang=fr")
+    assert run_config(env, *argv) == f"not saved: use --lang= with one of {', '.join(LOCALES)}"
+    assert run_config(env) == "lang=fr_FR"
+
+
+@pytest.mark.parametrize(
+    "content", ["not json", "[]", '{"lang": "xx"}', '{"lang": 3}', '{"lang": ["fr"]}', '{"lang": {}}']
+)
+def test_a_broken_config_falls_back_to_english(env, content):
+    path = config.config_file(env)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+    assert config.language(env) == "en_GB"
+    assert run_config(env) == "lang=en_GB"
+
+
+def test_the_locales_are_the_ones_asked_for():
+    assert sorted(status.TEXT) == LOCALES
+
+
+@pytest.mark.parametrize("name", LOCALES)
+def test_every_locale_holds_the_same_words(name):
+    words, base = status.TEXT[name], status.TEXT["en_GB"]
+    assert words.keys() == base.keys()
+    assert all(isinstance(value, str) and (value.strip() or key == "colon") for key, value in words.items())
+
+
+def test_every_locale_but_english_translates_its_title():
+    for name in LOCALES:
+        if not name.startswith("en"):
+            assert status.TEXT[name]["title"] != status.TEXT["en_GB"]["title"], name
+
+
+def test_the_config_skill_runs_config_with_its_arguments_and_only_the_user_starts_it():
+    text = (HERE / "skills" / "config" / "SKILL.md").read_text(encoding="utf-8")
+    assert "disable-model-invocation: true" in text
+    assert '  - Bash(python3 "${CLAUDE_PLUGIN_ROOT}/config.py" *)' in text
+    assert 'python3 "${CLAUDE_PLUGIN_ROOT}/config.py" $ARGUMENTS' in text
+
+
+# ---------------------------------------------------------------------------- the skill
+
+
+def frontmatter() -> tuple[list[str], str]:
+    text = (HERE / "skills" / "usage" / "SKILL.md").read_text(encoding="utf-8")
+    _, head, body = text.split("---\n", 2)
+    return head.splitlines(), body
+
+
+def test_an_agent_can_invoke_the_usage_skill():
+    head, _ = frontmatter()
+    assert any(line.startswith("description: Read the plan's current usage") for line in head)
+    assert not any(line.startswith("disable-model-invocation") for line in head)
+
+
+@pytest.mark.parametrize(
+    "command", ['python3 "${CLAUDE_PLUGIN_ROOT}/status.py"', 'py -3 "${CLAUDE_PLUGIN_ROOT}/status.py"']
+)
+def test_the_skill_runs_status_with_both_exact_rules_allowed(command):
+    head, body = frontmatter()
+    assert f"  - Bash({command} --markdown)" in head
+    assert f"{command} --markdown" in body
+
+
+def test_the_skill_shows_the_markdown_view_verbatim_outside_a_code_block():
+    body = frontmatter()[1]
+    assert "verbatim" in body and "outside any code block" in body
+
+
+def test_the_plugin_has_no_hooks_and_only_its_two_skills():
+    assert not (HERE / "hooks").exists()
+    assert sorted(path.name for path in (HERE / "skills").iterdir()) == ["config", "usage"]
+
+
+def test_the_plugin_manifest_pins_its_version():
+    manifest = json.loads((HERE / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    assert manifest["name"] == "moonie-usage"
+    assert manifest["version"].count(".") == 2

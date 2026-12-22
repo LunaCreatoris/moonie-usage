@@ -1,0 +1,4 @@
+# The Python packages the tests and the lint need. Exact pins; `just setup-test` installs it, `just setup` does not.
+
+pytest==9.1.1
+ruff==0.16.10

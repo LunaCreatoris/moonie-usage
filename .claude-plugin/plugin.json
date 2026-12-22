@@ -1,0 +1,9 @@
+{
+  "name": "moonie-usage",
+  "version": "1.0.0",
+  "description": "Lets Claude and its agents read the plan's usage: the weekly window, and the five-hour one when the plan has one.",
+  "author": {
+    "name": "LunaCreatoris"
+  },
+  "license": "AGPL-3.0-only"
+}
