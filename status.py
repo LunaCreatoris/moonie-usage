@@ -4,8 +4,9 @@ Usage: just status       (a reading older than MOONIE_USAGE_CACHE seconds is ren
 
 `--markdown` gives the short view the skill shows: progress bars, in the language `config.py` sets.
 
-It only reads: it decides nothing and blocks nothing. It always exits 0. This file must stay importable by an older
-Python, so that the skill's `python3` can say the version is the problem; reader.py is only imported past that check.
+It only reads: it decides nothing and blocks nothing. It exits 0, except when stopped by Ctrl-C or a stop signal,
+which end it as they would end any program. This file must stay importable by an older Python, so that the skill's
+`python3` can say the version is the problem; reader.py is only imported past that check.
 """
 
 from __future__ import annotations

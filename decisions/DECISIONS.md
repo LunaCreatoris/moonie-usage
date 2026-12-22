@@ -51,8 +51,8 @@ is not drawn or approximated here. `claude plugin validate` warns about a missin
 
 The reading used to run `/usage` through the TypeScript Agent SDK, installed by Claude Code when it cached the plugin
 (about 300 MB per installed version, and Node.js with npm on the machine). An install that failed or was skipped left
-the view at `unknown`. It now runs the claude binary the user already has, found on the `PATH` with
-`shutil.which` (on Windows too):
+the view at `unknown`. It now runs the claude binary the user already has, found on the `PATH` by `find_claude()` of
+`reader.py` (on Windows too; D7 says why not `shutil.which`):
 `claude -p /usage --output-format stream-json --verbose --setting-sources "" --strict-mcp-config
 --no-session-persistence`, from the plugin's state folder, with a 60 s limit. The stream's assistant line carries the
 `usage_report` that the Agent SDK reference documents (`SDKUsageReport`): the SDK is itself a wrapper around this
@@ -136,7 +136,12 @@ test, and the status-line reading of `reader.current`.
   just exited. A KeyboardInterrupt then goes on as it is, never swallowed; an OSError becomes the reading's failure,
   so the last good reading is given.
 - **Helpers are killed after a normal exit too, on POSIX only** (`kill_leftovers`): the CLI's session keeps its id
-  while any member lives, so `killpg` can only hit the CLI's own helpers. Not on Windows: once the CLI has exited,
+  while any member lives, so `killpg` can only hit the CLI's own helpers. One case is left open, on purpose: the CLI
+  has been reaped and left no helper, its id is free, and between the reap and the `killpg` (a few microseconds) the
+  system gives that id to a new process that makes itself a group leader (`setsid`, `setpgid`); `killpg` would then
+  stop that group. It needs the whole pid range to wrap around within those microseconds. Closing it would mean
+  signalling the group while the CLI is a zombie, before it is reaped (`waitid` with `WNOWAIT`), which `Popen`
+  does not offer; not worth the code for that window. Not on Windows: once the CLI has exited,
   its process id can be reused at once, and `taskkill /T` would stop an unrelated process; a job object would do it
   safely (ROADMAP). The test of it skips on Windows with that reason.
 - **A stop signal or a Ctrl-C kills the CLI's tree too, then ends the reader as that signal would.** Claude Code's
@@ -253,16 +258,18 @@ unbounded output.
 - **An ampersand is escaped too** in the markdown view (`\&`), since CommonMark decodes entity references in text: a
   name `AT&amp;T` now shows as itself, not as `AT&T`.
 - **Reset times are rewritten before parsing** into the one form Python 3.10's `fromisoformat()` reads: fractional
-  seconds in 6 digits, `Z` and `+HHMM` or `+HH` as `+HH:MM`, ASCII digits only. A fraction is taken only after the seconds: one
-  after the minutes or the hours (`14:00.5Z`) is refused, as Python 3.11 reads it as seconds and 3.10 not at all.
+  seconds in 6 digits, `Z` and `+HHMM` or `+HH` as `+HH:MM`, ASCII digits only. A fraction is taken only after the
+  seconds: one after the minutes or the hours (`14:00.5Z`) is refused, as Python 3.11 reads it as seconds and 3.10 not
+  at all.
 
 Undoing it means `splitlines()`, the bare `fromisoformat()`, and the views' former trust in the cache.
 
 ## D9. The reading lock is an OS file lock, released by the kernel when its holder dies (2026-12-22)
 
 - **What.** One process at a time runs the CLI: `file_lock.FileLock` takes an exclusive advisory lock on
-  `usage.lock` in the state folder, polled without blocking every `LOCK_PAUSE_S` up to `LOCK_WAIT_S` (the CLI's time
-  limit and 20 s). `fcntl.flock` (`LOCK_EX | LOCK_NB`) on POSIX, `msvcrt.locking` (`LK_NBLCK` on byte 0) on Windows.
+  `usage.lock` in the state folder, polled without blocking every `LOCK_PAUSE_S` up to `LOCK_WAIT_S`: 45 s, what
+  `BUDGET_S` (110 s) leaves once the CLI's 60 s time limit and the 5 s kill of its tree are set aside (D7).
+  `fcntl.flock` (`LOCK_EX | LOCK_NB`) on POSIX, `msvcrt.locking` (`LK_NBLCK` on byte 0) on Windows.
 - **Why.** The folder lock of D5 and D7 had to guess when a holder had died (its age, a clock that went back, a
   corrupt owner file) and to take the lock over, and every round of breakers found a new race in that takeover: two
   holders at once, or a lock left held by nobody. An OS lock belongs to the open file, so the kernel releases it the

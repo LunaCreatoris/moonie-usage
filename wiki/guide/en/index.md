@@ -8,8 +8,9 @@ order: 50
 ## What Moonie-Usage does {#what-usage-does}
 
 Moonie-Usage is a plugin for Claude Code. It shows how much of your plan you have used: the weekly window, the
-five-hour window when your plan has one, and each weekly limit kept for one model, each with its reset time. Claude, and any agent it starts, can read it too,
-so a long piece of work can check the usage before it starts something heavy.
+five-hour window when your plan has one, and each weekly limit kept for one model or surface, each with its reset
+time. Claude, and any agent it starts, can read it too, so a long piece of work can check the usage before it starts
+something heavy.
 
 - **Reader only**: it has no hooks. It never denies, warns, stops or slows anything down; what to do with the
   reading is up to you, or to the instructions you give Claude.
@@ -40,7 +41,7 @@ your local time, for each limit of your plan, in the order Claude Code gives the
 
 - the five-hour window, when your plan has one;
 - the week;
-- each weekly limit kept for one model, named after it, such as `Week (Fable)`;
+- each weekly limit kept for one model or surface, named after it, such as `Week (Fable)`;
 - your extra usage, when it is turned on.
 
 The last line says where the reading comes from: `/usage`, or the status line (see below). A bar turns yellow at 70%

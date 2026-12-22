@@ -8,9 +8,9 @@ Personal use only: see [below](#personal-use-only).
 
 ## Install
 
-Needs Claude Code 2.1.295 or later (tested with 2.1.332), on the `PATH` as `claude` and signed in with a claude.ai
-login, and Python 3.10 or later. Nothing else is installed: no Node.js, no npm, no SDK. The development recipes need
-Python 3.13.
+Needs Claude Code 2.1.332 or later (the version it is tested with), on the `PATH` as `claude` and signed in with a
+claude.ai login, and Python 3.10 or later. Nothing else is installed: no Node.js, no npm, no SDK. The development
+recipes need Python 3.13.
 
 This repository is both the plugin and its own marketplace. Add it from a clone (its folder) or from a git URL,
 then install the plugin:

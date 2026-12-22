@@ -187,7 +187,8 @@ else:
 
     def kill_leftovers(process):
         # The CLI's session keeps its id while any helper of it lives, so no unrelated process can be hit; with
-        # none left, killpg finds nothing.
+        # none left, killpg finds nothing, unless the id was given to a new group leader since the CLI was reaped
+        # (decision D7).
         try:
             os.killpg(process.pid, signal.SIGKILL)
         except OSError:
