@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -408,3 +409,50 @@ def test_a_state_folder_where_the_lock_cannot_be_made_gives_the_last_good_readin
     assert record is not None and record["seven_day"]["used_percentage"] == 33.0
     assert note.startswith("last good reading")
 
+
+# ---------------------------------------------------------------------- the lock, raced on purpose
+
+
+def test_two_processes_taking_over_one_stale_lock_never_both_hold_it(env, monkeypatch):
+    # Repro: a lock left by a killed process; A and B both find it stale. B reads its age, then A removes it and
+    # takes a fresh one, then B removes A's fresh lock and takes its own: both run the CLI at once.
+    lock = reader.lock_path(env)
+    lock.mkdir(parents=True)
+    old = time.time() - reader.LOCK_STALE_S - 60
+    os.utime(lock, (old, old))
+    a_done, b_read = threading.Event(), threading.Event()
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        found = real_stat(self, *args, **kwargs)
+        if self == lock and threading.current_thread().name == "B":
+            b_read.set()
+            a_done.wait(5)
+        return found
+
+    monkeypatch.setattr(Path, "stat", stat)
+    held = {}
+    b = threading.Thread(target=lambda: held.setdefault("B", reader.take_lock(lock)), name="B")
+    b.start()
+    assert b_read.wait(5)
+    held["A"] = reader.take_lock(lock)
+    a_done.set()
+    b.join(5)
+    assert not (held["A"] and held["B"]), "both processes hold the lock"
+
+
+def test_a_lock_dated_in_the_future_is_still_taken_over(env):
+    # Repro: a killed process left a lock whose time is ahead of this clock (the clock was set back, or the state
+    # folder sits on a share whose server clock runs ahead). Its age is negative, so it never counts as stale: every
+    # reading waits the full LOCK_STALE_S and then gives up, for ever.
+    lock = reader.lock_path(env)
+    lock.mkdir(parents=True)
+    ahead = time.time() + 3600
+    os.utime(lock, (ahead, ahead))
+    now = [NOW]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    record, note = reader.current(env, lambda: now[0], lambda folder: answer(9), sleep)
+    assert note == "fresh", note
