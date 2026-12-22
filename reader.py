@@ -141,9 +141,15 @@ def find_claude(env):
     return None
 
 
+# Set in the CLI's environment only: a reading must not start an update of Claude Code (decision D7).
+CHILD_ENV_SET = {"DISABLE_AUTOUPDATER": "1"}
+
+
 def child_env(env):
-    """The CLI's environment: the caller's, without CHILD_ENV_DROPPED, and with an absolute CLAUDE_CONFIG_DIR."""
+    """The CLI's environment: the caller's, without CHILD_ENV_DROPPED, with CHILD_ENV_SET and an absolute
+    CLAUDE_CONFIG_DIR."""
     found = {key: value for key, value in env.items() if key not in CHILD_ENV_DROPPED}
+    found.update(CHILD_ENV_SET)
     if env.get("CLAUDE_CONFIG_DIR"):
         found["CLAUDE_CONFIG_DIR"] = str(config_root(env))
     return found

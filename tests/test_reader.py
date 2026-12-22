@@ -585,7 +585,7 @@ from pathlib import Path
 
 here = Path(__file__).resolve().parent
 names = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"]
-names += ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "KEPT"]
+names += ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "DISABLE_AUTOUPDATER", "KEPT"]
 (here / "seen.json").write_text(json.dumps({name: os.environ.get(name) for name in names}), encoding="utf-8")
 sys.stdout.write((here / "answer.txt").read_text(encoding="utf-8"))
 """
@@ -600,6 +600,7 @@ def test_the_cli_runs_without_the_variables_that_would_skip_the_claude_ai_login(
         ANTHROPIC_BASE_URL="https://proxy.invalid",
         CLAUDECODE="1",
         CLAUDE_CODE_ENTRYPOINT="cli",
+        DISABLE_AUTOUPDATER="0",
         KEPT="1",
     )
     record, note = reader.current(env, lambda: NOW)
@@ -611,10 +612,12 @@ def test_the_cli_runs_without_the_variables_that_would_skip_the_claude_ai_login(
         "ANTHROPIC_BASE_URL": None,
         "CLAUDECODE": None,
         "CLAUDE_CODE_ENTRYPOINT": None,
+        # A reading never starts an update of Claude Code.
+        "DISABLE_AUTOUPDATER": "1",
         "KEPT": "1",
     }
     # The caller's own environment keeps them.
-    assert env["ANTHROPIC_API_KEY"] == "k"
+    assert env["ANTHROPIC_API_KEY"] == "k" and env["DISABLE_AUTOUPDATER"] == "0"
 
 
 def test_a_claude_in_the_current_folder_but_not_on_the_path_is_not_run(env, claude, tmp_path, monkeypatch):

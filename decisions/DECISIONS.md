@@ -123,6 +123,9 @@ test, and the status-line reading of `reader.current`.
   the child only. With a key, a token or a cloud provider set, the CLI signs in with that and `/usage` has no plan to
   show; the two session markers would have it believe it runs nested inside the caller's session.
   `CLAUDE_CODE_OAUTH_TOKEN` stays: it is a claude.ai login, the only one some machines have.
+- **The CLI's environment sets `DISABLE_AUTOUPDATER=1`** (`CHILD_ENV_SET`), in the child only, whatever the caller
+  had: a reading must not start an update of Claude Code, which would slow it past its time limit or leave an
+  update half done when the reading's tree is killed. Harmless if the CLI does not read it.
 - **The CLI's output is capped at 16 MiB** (`OUTPUT_CAP_BYTES`), stdout and stderr counted together: their summed
   size is checked every 50 ms while it runs and once more after it exits, and past the cap its tree is killed and the
   reading fails with that reason, so a runaway CLI cannot fill the disk or the memory on either stream. The sum, not
