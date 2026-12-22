@@ -18,18 +18,23 @@ lire : un long travail peut ainsi vérifier l'usage avant de lancer une tâche l
   aucune requête au modèle.
 - **Aucun identifiant manipulé** : le plugin lance votre propre Claude Code, connecté comme il l'est déjà, et ne lit,
   ne copie ni ne conserve jamais de mot de passe ou de jeton.
+- **Rien de votre configuration n'est chargé** : la lecture lance Claude Code sans vos projets, vos hooks, vos
+  serveurs MCP ni vos sessions enregistrées, ignore toute clé d'API ou tout autre fournisseur défini dans votre
+  environnement, et ne déclenche jamais de mise à jour de Claude Code.
 
 ## Installation {#install}
 
-Il vous faut Claude Code, connecté avec votre compte claude.ai et accessible sous le nom `claude` depuis votre
-terminal, ainsi que Python 3.10 ou plus récent. Rien d'autre n'est installé.
+Il vous faut Claude Code 2.1.332 ou plus récent, connecté avec votre compte claude.ai et accessible sous le nom
+`claude` depuis votre terminal, ainsi que Python 3.10 ou plus récent. Rien d'autre n'est installé : ni Node.js, ni
+npm, ni SDK.
 
 1. Ajoutez la marketplace du plugin, depuis un clone de son dépôt (son dossier) ou depuis son URL git :
    `claude plugin marketplace add <chemin-ou-url-git>`
 2. Installez le plugin : `claude plugin install moonie-usage@moonie-usage`
 
 Pour mettre à jour : `claude plugin marketplace update moonie-usage`, puis
-`claude plugin update moonie-usage@moonie-usage`. Pour le désactiver : `claude plugin disable moonie-usage@moonie-usage`.
+`claude plugin update moonie-usage@moonie-usage`. Pour le désactiver :
+`claude plugin disable moonie-usage@moonie-usage`.
 
 Vous utilisez une version antérieure à 1.0.0, quand le plugin portait un autre nom ? Le
 [journal des versions](changelog.md#unreleased-breaking) explique comment passer à celle-ci.
@@ -45,14 +50,17 @@ donne :
 - chaque limite hebdomadaire propre à un modèle ou à une surface, désignée par son nom, par exemple `Week (Fable)` ;
 - votre usage supplémentaire, quand il est activé.
 
-La dernière ligne indique d'où provient la lecture : `/usage`, ou la ligne d'état (voir plus bas). Une barre passe au jaune à 70 % et au rouge à 95 %. Ce n'est qu'une couleur : rien n'est bloqué.
+La dernière ligne indique d'où provient la lecture : `/usage`, ou la ligne d'état (voir plus bas). Une barre passe
+au jaune à 70 % et au rouge à 95 %. Ce n'est qu'une couleur : rien n'est bloqué.
 
 - Une lecture de moins d'une minute est réutilisée : plusieurs agents qui la demandent à la suite ne déclenchent
   qu'une seule lecture. Une lecture plus ancienne est d'abord renouvelée, ce qui prend quelques secondes.
 - Lorsqu'un renouvellement échoue, la vue donne la dernière bonne lecture, avec son âge et la raison : la dernière
-  lecture de `/usage`, ou les chiffres de la ligne d'état quand ils sont plus récents (voir plus bas). S'il n'y en a
-  aucune, elle indique `unknown` et en donne la raison : par exemple, Claude Code est introuvable, ou il n'est pas
-  connecté avec un compte claude.ai qui affiche le forfait.
+  lecture de `/usage`, ou les chiffres de la ligne d'état si vous l'utilisez et qu'ils sont plus récents (voir plus
+  bas). S'il n'y en a aucune, elle indique `unknown` et en donne la raison : par exemple, Claude Code est
+  introuvable, ne répond pas dans la minute, ou n'est pas connecté avec un compte claude.ai qui affiche le forfait.
+- Un renouvellement qui a échoué n'est pas retenté avant une minute : pendant ce temps, la vue donne aussitôt la
+  dernière bonne lecture et la raison, de sorte qu'un Claude Code bloqué n'est attendu qu'une seule fois.
 - Si Claude Code présente un jour l'usage sous une forme que cette version n'attend pas, la vue le signale au lieu
   d'afficher un chiffre erroné.
 - Avec un Python antérieur à 3.10, la vue indique `unknown` avec cette raison au lieu d'échouer.
@@ -61,15 +69,16 @@ La dernière ligne indique d'où provient la lecture : `/usage`, ou la ligne d'�
 
 `/moonie-usage:config --lang=fr` affiche la vue en français. Chacune des 24 langues proposées fonctionne, désignée par
 sa locale (par exemple `zh_TW`) ou par son nom court (par exemple `fr`). `/moonie-usage:config` seul affiche le choix
-actuel.
+actuel. Vous seul pouvez lancer cette commande : Claude ne la lance pas de lui-même.
 
-### Ligne d'état {#status-line}
+### Ligne d'état (solution de secours facultative) {#status-line}
 
 Si vous le souhaitez, le plugin peut aussi servir de ligne d'état à Claude Code. Il affiche alors sous votre prompt une
-ligne courte, par exemple `5h 23% · 7d 41%`. La vue de l'usage lit toujours `/usage` (ou réutilise sa lecture de la
-dernière minute) et ne se sert des chiffres de la ligne d'état qu'en secours : lorsqu'une lecture de `/usage` échoue et
-que ces chiffres sont plus récents que la dernière bonne lecture. La ligne d'état ne porte ni les limites propres à un
-modèle ou à une surface ni l'usage supplémentaire : la vue ne les affiche qu'à partir d'une lecture de `/usage`.
+ligne courte, par exemple `5h 23% · 7d 41%`. Ce n'est pas une seconde source : la vue de l'usage lit toujours `/usage`
+(ou réutilise sa lecture de la dernière minute) et ne se sert des chiffres de la ligne d'état qu'en secours : lorsqu'une
+lecture de `/usage` échoue et que ces chiffres sont plus récents que la dernière bonne lecture. La ligne d'état ne
+porte ni les limites propres à un modèle ou à une surface ni l'usage supplémentaire : la vue ne les affiche qu'à partir
+d'une lecture de `/usage`.
 
 Le plugin ne modifie jamais vos réglages. Pour activer cette ligne, ajoutez vous-même ces lignes au `settings.json` de
 votre configuration de Claude Code, avec le dossier où vous avez cloné le plugin (sous Windows, écrivez `py -3` à la
@@ -110,5 +119,6 @@ fonctionnalité d'un produit.
 
 ## Bon à savoir {#good-to-know}
 
-- La version du plugin est épinglée : `claude plugin update` n'apporte une nouvelle version que lorsque son numéro change.
+- La version du plugin est épinglée : `claude plugin update` n'apporte une nouvelle version que lorsque son numéro
+  change.
 - Ce qui a changé dans chaque version, et ce qu'il faut faire en mettant à jour : [Journal des versions](changelog.md).
