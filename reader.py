@@ -401,12 +401,15 @@ def keep_failure(env, now, reason):
 
 
 def just_failed(env, last, now):
-    """(record, note) from a failure younger than the cache window and newer than the last stored reading, or None."""
+    """(record, note) from a failure younger than the cache window and newer than the last stored reading, or None.
+
+    Only a reading stored between the failure and now defeats it: one dated in the future (a clock set back, a
+    corrupted file) was not stored since, whatever its date says."""
     failure = usage.read(failure_path(env))
     if not usage.young(failure, now, env) or not isinstance(failure.get("reason"), str):
         return None
     stored = last.get("written_at") if isinstance(last, dict) else None
-    if isinstance(stored, int | float) and not isinstance(stored, bool) and stored > failure["written_at"]:
+    if isinstance(stored, int | float) and not isinstance(stored, bool) and failure["written_at"] < stored <= now:
         return None
     reason = failure["reason"]
     good = newest(now, last, usage.read(statusline_path(env)))

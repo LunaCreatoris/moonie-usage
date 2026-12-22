@@ -155,9 +155,10 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   - **A fresh failure is reused.** A failed reading is recorded with its time and reason (`failure.json` in the
     state folder). For the cache window (`MOONIE_USAGE_CACHE`), a reading, before taking the lock and again once it
     has it, gives that failure (the last good reading and the reason) instead of running the CLI again, unless a
-    reading stored since is newer. A hung CLI then costs one time limit per cache window, not one per agent
-    queued behind it. The budget alone would keep each reading under 120 s, but every agent would still run its own
-    hung CLI in turn.
+    reading was stored since: dated after the failure and not after now, so that a reading dated in the future (a
+    clock set back, a corrupted file) does not defeat it. A hung CLI then costs one time limit per cache window,
+    not one per agent queued behind it. The budget alone would keep each reading under 120 s, but every agent
+    would still run its own hung CLI in turn.
   Undoing it means going back to `LOCK_WAIT_S` = 80 s and removing `keep_failure` and `just_failed`.
 - **`ANTHROPIC_BASE_URL` is dropped from the CLI's environment** as well: it redirects the CLI to another server
   (a proxy or another provider), which has no claude.ai plan to report.
