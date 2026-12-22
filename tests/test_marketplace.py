@@ -41,8 +41,9 @@ def test_the_readme_installs_it_by_those_names():
 def test_the_readme_states_the_version_rule():
     readme = (HERE / "README.md").read_text(encoding="utf-8")
     assert "bumps `version`" in readme
-    assert "about 300 MB" in readme
-    assert "282 MB" not in readme
+    # The Agent SDK is gone: nothing large is installed any more.
+    assert "300 MB" not in readme and "`just setup`" not in readme
+    assert "Nothing else is installed: no Node.js, no npm, no SDK." in readme
 
 
 def test_no_old_name_is_left():

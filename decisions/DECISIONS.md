@@ -13,7 +13,8 @@ starts fresh: the old commits stay in the toolbox repository. The repository is 
 Agent SDK terms forbid offering the reading to others as a product. As the root is the plugin, `CLAUDE.md`, `wiki/`
 and `decisions/` are copied into each user's plugin cache along with it: harmless, as Claude Code reads none of them
 there. Undoing it means moving the folder back under a
-multi-plugin marketplace and restoring `--sparse` in the README and its test.
+multi-plugin marketplace and restoring `--sparse` in the README and its test. Since D5, the reason given for staying
+local is the README's personal-use note rather than the Agent SDK terms.
 
 ## D2. Everything renamed to moonie-usage, settings to MOONIE_USAGE_* (2026-12-22)
 
@@ -45,3 +46,57 @@ The guide needs `wiki/guide/mark.svg`, a plain SVG byte copy of the plugin's Moo
 is not drawn or approximated here. `claude plugin validate` warns about a missing plugin icon (a square PNG of 512 to
 2048 px); that warning is accepted, since the marks are SVG only, until the user decides otherwise. The guide has no
 `github` key in its front matter: the repository has no public remote.
+
+## D5. The reading runs the user's own claude CLI, not the Agent SDK or the OAuth endpoint (2026-12-22)
+
+The reading used to run `/usage` through the TypeScript Agent SDK, installed by Claude Code when it cached the plugin
+(about 300 MB per installed version, and Node.js with npm on the machine). An install that failed or was skipped left
+the view at `unknown`. It now runs the claude binary the user already has, found on the `PATH` with
+`shutil.which` (on Windows too):
+`claude -p /usage --output-format stream-json --verbose --setting-sources "" --strict-mcp-config
+--no-session-persistence`, from the plugin's state folder, with a 60 s limit. The stream's assistant line carries the
+`usage_report` that the Agent SDK reference documents (`SDKUsageReport`): the SDK is itself a wrapper around this
+binary, so the CLI gives the same report with nothing to install. Checked on CLI 2.1.332: three JSON lines, a cost of
+0 and no turn, so no model request.
+
+- **Not the OAuth usage endpoint** that some third-party monitors call with the token read from Claude Code's
+  credential store: that means reading, and handling, a claude.ai credential, which Anthropic's legal page forbids to
+  developers, and an undocumented endpoint. Here the plugin never touches a credential; Claude Code signs in by itself.
+- **The extra flags** keep a reading from loading anything of the user's: the state folder as working folder (no
+  project settings, CLAUDE.md or hooks), no setting source (no user hooks), no MCP server (faster, nothing started),
+  and no session transcript, as the SDK reader had `persistSession: false`.
+- **Strict parsing**: a line that is not JSON, a missing or malformed `rate_limits`, a bad percent or reset time, a
+  scoped row without a model or surface name, or two rows of the same plan-wide kind fail with the reason, and the
+  last good reading stays. A `kind` this version does not know is left out and named in the view, rather than failing
+  the reading or being shown under a guessed label. `rate_limits: null` and `limits: null` have their own reasons.
+- **Rows in the server's order**, as the SDK reference says to render them: `session`, `weekly_all` and each
+  `weekly_scoped` labelled with its scope's display name. `is_active` (the row the server would pick for a
+  one-value indicator) is not shown: every row is shown alike. `severity` is not used: the bar keeps its own 70% and
+  95% colours.
+- **Extra usage** is shown only when `is_enabled`. Its amounts are in the currency's minor units (cents for USD), so
+  they are converted only for currencies whose minor unit the plugin knows; any other shows `unknown` rather than a
+  guess. `monthly_limit: null` shows "no cap of its own", never "unlimited". `utilization` is not shown: its unit is
+  not documented.
+- **The plan name is dropped**: the SDK's `accountInfo()` gave it, the stream does not, and asking `claude auth
+  status` for it would mean a second process and account details for one label.
+- **Tests** never call the real claude: a fake `claude` (a launcher, `claude.cmd` on Windows, running a Python script)
+  is written to a temporary folder put alone on the `PATH`.
+
+Undoing it means restoring `sdk/read_usage.mjs`, `package.json`, `package-lock.json`, the `setup` recipe and the Node
+tests from the commit before this decision, and the `fetch` of `reader.py`.
+
+## D6. An optional status line feeds the reading (2026-12-22)
+
+Claude Code passes its status-line command the documented `rate_limits.five_hour` and `rate_limits.seven_day`
+(`used_percentage` 0-100, `resets_at` in Unix seconds; each may be absent, and is dropped once it resets).
+`statusline.py`, set by the user by hand as their `statusLine` command, writes those two windows, and nothing else of
+its input, to `statusline.json` in the state folder with the time it wrote them, and prints `5h 23% · 7d 41%`. The
+plugin never edits a setting: the README and the guide show the snippet to add.
+
+The reader takes it in place of running the CLI while it is younger than `MOONIE_USAGE_CACHE` seconds and covers the
+plan: a weekly window, and a five-hour one unless the last `/usage` reading said the plan has none (an absent
+`five_hour` may just mean it was dropped). A young `/usage` reading still comes first. It carries no scoped row and
+no extra usage: the view then shows the two windows only, and says its source is the status line, rather than mixing
+in older scoped figures. When a CLI reading fails, the newest good reading of either kind is given. The freshness is
+the time the status line last ran, not the time of the figures, which Claude Code updates with each response.
+Undoing it means deleting `statusline.py` and its test, and the status-line branch of `reader.current`.

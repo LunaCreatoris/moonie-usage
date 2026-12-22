@@ -1,14 +1,16 @@
 # Moonie-Usage
 
-A Claude Code plugin that lets Claude and its agents read your plan's usage: the weekly window, and the five-hour one
-when the plan has one. It only reads: it has no hooks, and denies, warns or stops nothing.
+A Claude Code plugin that lets Claude and its agents read your plan's usage: the weekly window, the five-hour one when
+the plan has one, and each model-scoped weekly limit. It only reads: it has no hooks, and denies, warns or stops
+nothing.
 
 Personal use only: see [below](#personal-use-only).
 
 ## Install
 
-Needs Claude Code 2.1.295 or later and Python 3.10 or later, plus Node.js with npm for the reading. The development
-recipes need Python 3.13.
+Needs Claude Code 2.1.295 or later (tested with 2.1.332), on the `PATH` as `claude` and signed in with a claude.ai
+login, and Python 3.10 or later. Nothing else is installed: no Node.js, no npm, no SDK. The development recipes need
+Python 3.13.
 
 This repository is both the plugin and its own marketplace. Add it from a clone (its folder) or from a git URL,
 then install the plugin:
@@ -25,22 +27,24 @@ claude plugin marketplace update moonie-usage
 claude plugin update moonie-usage@moonie-usage
 ```
 
-Claude Code installs the Agent SDK when it caches the plugin (`npm`, no install scripts, 60 s at most; about 300 MB
-per installed version). If that fails, the reading says `unknown` with that reason.
-
 To turn it off: `claude plugin disable moonie-usage@moonie-usage`.
 
 ## Reading the usage
 
-`/moonie-usage:usage` shows a short view: the plan's name, such as `Claude Ultra`, then a progress bar and the reset
-time for the week, and for the five-hour window when the plan has one. A bar turns yellow at 70% and red at 95%; that
-is display only. The skill can be invoked by Claude, so you can ask Claude, or an agent, to read the usage itself.
+`/moonie-usage:usage` shows a short view: a progress bar and the reset time (local time) for each limit the plan
+reports, in the order Claude Code gives them: the five-hour window when the plan has one, the week, and each weekly
+limit scoped to a model or a surface, named after it (such as `Week (Fable)`). Extra usage is shown when it is turned
+on. The last line names the source of the reading. A bar turns yellow at 70% and red at 95%; that is display only.
+The skill can be invoked by Claude, so you can ask Claude, or an agent, to read the usage itself.
 
-- A reading younger than `MOONIE_USAGE_CACHE` seconds is reused, so agents asking in a row start the SDK once. An older
-  one is renewed first, which can take a minute the first time.
-- Only one process runs the SDK at a time: the others wait for its reading.
+- A reading younger than `MOONIE_USAGE_CACHE` seconds is reused, so agents asking in a row run the CLI once. An older
+  one is renewed first, which takes a few seconds.
+- Only one process runs the CLI at a time: the others wait for its reading.
 - When a renewal fails, the last good reading is given, with its age and the reason. With none, the view says
-  `unknown` and why.
+  `unknown` and why: `claude` not on the `PATH`, no answer in time, an error exit, or no usage report (the login
+  must be a claude.ai one that shows the plan, not an API key, a setup-token or usage-based billing).
+- A report of a shape this version does not expect fails with its reason rather than showing a wrong number; a limit
+  kind it does not know is left out and named.
 
 `/moonie-usage:config --lang=fr` shows the short view in another language, with no agent translating it: any of the
 24 locales in `status_text.py`, or its short name.
@@ -48,10 +52,32 @@ is display only. The skill can be invoked by Claude, so you can ask Claude, or a
 In a clone, `just status` prints the same reading as plain lines, in English:
 
 ```text
-plan: Claude Ultra
 five-hour: none on this plan
 seven-day: 28%, resets 2026-11-20 21:59 (local time)
-reading: cached, 12 s old
+seven-day (Fable): 0%, resets 2026-11-20 21:59 (local time)
+reading: cached, 12 s old, from claude /usage
+```
+
+## Status-line feed (optional)
+
+Claude Code passes its status-line command the five-hour and weekly windows of the plan (`rate_limits`). The plugin's
+`statusline.py` can be that command: it prints a short line such as `5h 23% · 7d 41%`, and keeps those two windows
+in the plugin's state folder. While that reading is younger than `MOONIE_USAGE_CACHE` seconds and holds the plan's
+windows, the view uses it instead of running the CLI, and says so. It carries no model-scoped limit and no extra usage:
+only a `/usage` reading shows those.
+
+The plugin never edits your settings. To use it, add this by hand to your Claude Code settings
+(`settings.json` in your Claude Code configuration folder), with the path of a clone of this repository: the installed
+plugin's folder changes with each version. On Windows, write `py -3` in place of `python3`. It replaces any status
+line you already have:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "python3 <clone>/statusline.py"
+  }
+}
 ```
 
 ## Settings
@@ -61,7 +87,7 @@ Environment variables, for instance in the `env` block of your Claude Code setti
 | Variable | Default | Meaning |
 |---|---|---|
 | `MOONIE_USAGE_CACHE` | `60` | seconds a reading is reused before it is renewed |
-| `MOONIE_USAGE_STATE_DIR` | platform user cache, `moonie-usage` | where the plugin keeps its reading and options, in one subfolder per `CLAUDE_CONFIG_DIR` |
+| `MOONIE_USAGE_STATE_DIR` | platform user cache, `moonie-usage` | where the plugin keeps its readings and options, in one subfolder per `CLAUDE_CONFIG_DIR` |
 | `MOONIE_USAGE_FILE` | `usage.json` in the state folder | the cached reading |
 
 ## Older Python
@@ -71,27 +97,40 @@ reports `unknown` with that reason rather than failing.
 
 ## How it reads the usage
 
-The reading runs Claude Code's `/usage` command through the official Claude Agent SDK (TypeScript, pinned exactly in
-`package.json`). `/usage` is a local command: no model request is made and no token is spent. The SDK uses the login
-Claude Code already has: nothing here reads, copies or stores a credential.
+The reading runs your own, unmodified Claude Code binary, the `claude` found on the `PATH`, with your own login:
+
+```text
+claude -p /usage --output-format stream-json --verbose --setting-sources "" --strict-mcp-config --no-session-persistence
+```
+
+It runs from the plugin's state folder, with no setting source and no MCP server, so no project, hook or server of
+yours loads, and no session is saved. `/usage` is a local command: no model request is made and no token is spent.
+The plugin reads the structured `usage_report` that Claude Code attaches to the `/usage` answer, as Anthropic
+documents it in the Agent SDK reference (`SDKUsageReport`), and, with the optional feed, the documented `rate_limits`
+fields of the status line. It never reads, copies or stores a credential: Claude Code signs in by itself.
 
 ## Personal use only
 
-The Agent SDK documentation says: "Unless previously approved, Anthropic does not allow third party developers to
-offer claude.ai login or rate limits for their products, including agents built on the Claude Agent SDK"
-([Agent SDK overview](https://code.claude.com/docs/en/agent-sdk/overview.md)). This plugin reads your own usage, for
-yourself. Do not offer it to others as a product feature.
+Anthropic's [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) does not allow third-party
+developers to offer claude.ai login in their own applications, to route requests through plan credentials on behalf
+of their users, or to collect, store or intermediate claude.ai credentials. It adds: "Nor does it prevent an end user
+from signing in to the unmodified Claude Code binary with their own Claude subscription". This plugin stays on that
+side: it runs the unmodified binary, signed in by you through Anthropic's own flow, to read your own usage, for
+yourself. It makes no model request and handles no credential.
+
+No Anthropic text addresses read-only usage monitors like this one explicitly. Use it for yourself, and do not offer
+it to others as a product feature.
 
 ## Develop
 
-`just` lists the recipes: `just setup` (the SDK), `just setup-test` (pytest, ruff), `just test`, `just lint`,
-`just changelog-check`, `just validate`, `just ci`.
+`just` lists the recipes: `just status`, `just setup-test` (pytest, ruff), `just test`, `just lint`,
+`just changelog-check`, `just validate`, `just ci`. The tests never call the real `claude`: a fake one stands in.
 
 **Every change that ships bumps `version`** in `.claude-plugin/plugin.json` and gets its line in the guide's
 changelog ([English](wiki/guide/en/changelog.md), [French](wiki/guide/fr/changelog.md)): `just changelog-check`
 checks that the pinned version is above the last released one while the `Unreleased` section is open. The version is
-pinned, because each new version installs about 300 MB, so `claude plugin update` says "already at the latest
-version" and changes nothing until the string changes, however many commits were pushed.
+pinned, so `claude plugin update` says "already at the latest version" and changes nothing until the string changes,
+however many commits were pushed.
 
 ## Origin and licence
 

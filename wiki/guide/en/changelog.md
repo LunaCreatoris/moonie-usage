@@ -24,6 +24,21 @@ command and setting names of that time.
   reading after the update renews the usage, and your language choice is back to English: set it again with
   `/moonie-usage:config --lang=<locale>`. The old `luna-usage` folder can be deleted.
 
+### New {#unreleased-new}
+
+- **The reading no longer needs Node.js, npm or the Agent SDK**: it runs your own Claude Code, so the plugin
+  installs nothing more and takes a few seconds to read. You can uninstall Node.js if nothing else uses it. The view
+  no longer shows your plan's name, which this way of reading does not give.
+- **Weekly limits kept for one model are shown**, each named after its model, along with your extra usage when it is
+  turned on.
+- **The plugin can be your status line**: it shows a short usage line under your prompt, and the usage view reuses
+  those figures while they are recent. Add it by hand to your settings, as the guide shows.
+- The view says where its reading comes from: `/usage` or the status line.
+
+### Fixed {#unreleased-fixed}
+
+- A usage report in a form the plugin does not expect is reported as such, rather than read as a wrong figure.
+
 ## 0.7.2 - 2026-11-19 {#v0-7-2}
 
 ### Fixed {#v0-7-2-fixed}
