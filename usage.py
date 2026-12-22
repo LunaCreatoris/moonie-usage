@@ -298,6 +298,24 @@ def young(record: dict | None, now: float, env: dict[str, str]) -> bool:
     return 0 <= now - written <= levels(env)["MOONIE_USAGE_CACHE"]
 
 
+def cost_note(cost: object) -> str:
+    """The note of a fresh reading: "fresh", or what is odd about its cost, which should be 0 (a local command). The
+    server's value is never quoted whole: a number is shown in at most 6 significant digits."""
+    if cost is None:
+        return "fresh"
+    if isinstance(cost, bool) or not isinstance(cost, int | float):
+        return "fresh, but the reading's cost is not a number (expected 0)"
+    try:
+        value = float(cost)
+    except OverflowError:
+        value = math.inf
+    if not math.isfinite(value):
+        return "fresh, but the reading's cost is not a number (expected 0)"
+    if value == 0:
+        return "fresh"
+    return f"fresh, but the reading cost {value:g} USD (expected 0)"
+
+
 def reading(env: dict[str, str], clock, fetch) -> tuple[dict | None, str]:
     """(record, note): a cached reading younger than the cache window, else a fresh one.
 
@@ -313,8 +331,7 @@ def reading(env: dict[str, str], clock, fetch) -> tuple[dict | None, str]:
         record = record_from_report(answer["report"], clock())
     except RuntimeError as error:
         return None, str(error)
-    cost = answer.get("cost")
-    note = "fresh" if cost in (0, None) else f"fresh, but the reading cost {cost} USD (expected 0)"
+    note = cost_note(answer.get("cost"))
     try:
         write_atomic(path, record)
     except OSError as error:

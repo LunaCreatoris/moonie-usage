@@ -58,8 +58,9 @@ def rows_of(record):
 
 # Characters that mean something inside a markdown line, escaped in any name from the server or a cache. A name
 # never starts a line, so the line-start marks (#, -, +, digits and a dot) need no escape. An underscore inside a
-# word (monthly_all) emphasises nothing, so it stays as it is.
-MARKDOWN = "\\`*[]<>|~"
+# word (monthly_all) emphasises nothing, so it stays as it is. An ampersand would start an entity ("&amp;" shows as
+# "&"), so it is escaped too.
+MARKDOWN = "\\`*[]<>|~&"
 
 
 def escape(value):

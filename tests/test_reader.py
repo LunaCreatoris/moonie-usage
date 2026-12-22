@@ -101,6 +101,24 @@ def test_a_reading_that_cost_something_says_so(env):
     assert note == "fresh, but the reading cost 0.01 USD (expected 0)"
 
 
+@pytest.mark.parametrize(
+    ("cost", "note"),
+    [
+        (0.0, "fresh"),
+        (None, "fresh"),
+        (10**400, "fresh, but the reading's cost is not a number (expected 0)"),
+        (float("nan"), "fresh, but the reading's cost is not a number (expected 0)"),
+        (True, "fresh, but the reading's cost is not a number (expected 0)"),
+        ({"usd": 1}, "fresh, but the reading's cost is not a number (expected 0)"),
+        (123456789.123, "fresh, but the reading cost 1.23457e+08 USD (expected 0)"),
+    ],
+    ids=["zero", "none", "huge int", "nan", "bool", "object", "long number"],
+)
+def test_a_reading_cost_is_type_checked_and_bounded(env, cost, note):
+    record, found = reader.current(env, lambda: NOW, lambda folder: {**answer(), "cost": cost})
+    assert found == note
+
+
 def free(env):
     """Whether the reading lock can be taken at once (then it is released again)."""
     other = FileLock(reader.lock_path(env))
