@@ -179,3 +179,16 @@ def test_a_reset_time_in_milliseconds_is_named_rather_than_shown(env):
     assert feed(env, data) == "usage: unknown (seven_day: reset time out of range)\n"
     record = reader.usage.read(reader.statusline_path(env))
     assert record["seven_day"] is None and record["rejected"] == ["seven_day: reset time out of range"]
+
+
+@pytest.mark.parametrize("page", ["README.md", "wiki/guide/en/index.md", "wiki/guide/fr/index.md"])
+def test_the_documented_status_line_setting_is_json_with_the_path_quoted(page):
+    # A clone path with a space ("My Projects") split the unquoted command in two, and the status line ran nothing.
+    import re
+    import shlex
+
+    text = (HERE / page).read_text(encoding="utf-8")
+    (block,) = [found for found in re.findall(r"```json\n(.*?)```", text, re.S) if "statusLine" in found]
+    command = json.loads(block)["statusLine"]["command"]
+    clone = "Clone With Spaces/moonie usage"
+    assert shlex.split(command.replace("<clone>", clone)) == ["python3", f"{clone}/statusline.py"]

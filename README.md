@@ -75,7 +75,7 @@ line you already have:
 {
   "statusLine": {
     "type": "command",
-    "command": "python3 <clone>/statusline.py"
+    "command": "python3 \"<clone>/statusline.py\""
   }
 }
 ```

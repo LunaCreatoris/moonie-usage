@@ -78,7 +78,7 @@ place de `python3`). Elles remplacent toute ligne d'état que vous avez déjà :
 {
   "statusLine": {
     "type": "command",
-    "command": "python3 <clone>/statusline.py"
+    "command": "python3 \"<clone>/statusline.py\""
   }
 }
 ```

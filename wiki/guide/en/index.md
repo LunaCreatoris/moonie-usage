@@ -74,7 +74,7 @@ Claude Code configuration, with the folder where you cloned the plugin (on Windo
 {
   "statusLine": {
     "type": "command",
-    "command": "python3 <clone>/statusline.py"
+    "command": "python3 \"<clone>/statusline.py\""
   }
 }
 ```
