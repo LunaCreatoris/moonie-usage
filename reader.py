@@ -37,7 +37,8 @@ OLD_LOCK = "reading.lock"
 # How long a killed CLI's process tree gets to go, and how much of its error output a note keeps.
 KILL_WAIT_S = 5
 DETAIL_LENGTH = 200
-# A /usage answer is a few kilobytes: past this much output, the CLI is stopped and the reading fails.
+# A /usage answer is a few kilobytes: past this much output, stdout and stderr together, the CLI is stopped and the
+# reading fails.
 OUTPUT_CAP_BYTES = 16 * 1024 * 1024
 # How often a running CLI's output size is checked.
 POLL_S = 0.05
@@ -202,14 +203,19 @@ def stop(process):
         pass
 
 
-def wait_for(process, out, timeout):
+def printed(out, err):
+    """How much the CLI has printed, its error output included."""
+    return size_of(out) + size_of(err)
+
+
+def wait_for(process, out, err, timeout):
     """The CLI's exit code; RuntimeError, with its tree killed, past the time limit or the output cap."""
     deadline = time.monotonic() + timeout
     while True:
         try:
             return process.wait(timeout=max(0.0, min(POLL_S, deadline - time.monotonic())))
         except subprocess.TimeoutExpired as error:
-            if size_of(out) > OUTPUT_CAP_BYTES:
+            if printed(out, err) > OUTPUT_CAP_BYTES:
                 stop(process)
                 raise too_much() from error
             if time.monotonic() >= deadline:
@@ -221,8 +227,9 @@ def run_cli(folder, env=None, timeout=None):
     """Run the claude CLI found on the PATH in `folder` and parse its /usage stream.
 
     Its output goes to temporary files, not pipes: a helper the CLI leaves behind cannot then hold a pipe open and
-    keep the reader waiting. On a timeout, or past OUTPUT_CAP_BYTES of output, its whole process tree is killed;
-    after a normal exit, the helpers it left are (kill_leftovers).
+    keep the reader waiting. On a timeout, past OUTPUT_CAP_BYTES of output, or on any exception while it runs
+    (Ctrl-C included), its whole process tree is killed; after a normal exit, the helpers it left are
+    (kill_leftovers).
     """
     env = dict(os.environ) if env is None else env
     timeout = usage.TIMEOUT_S if timeout is None else timeout
@@ -244,9 +251,18 @@ def run_cli(folder, env=None, timeout=None):
                 )
             except OSError as error:
                 raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
-            code = wait_for(process, out, timeout)
+            try:
+                code = wait_for(process, out, err, timeout)
+            except BaseException:
+                # Ctrl-C, a failing disk, anything: the CLI runs in a session of its own, so nothing else stops it.
+                # A KeyboardInterrupt goes on as it is; an OSError becomes the reading's failure below.
+                if process.poll() is None:
+                    stop(process)
+                else:
+                    kill_leftovers(process)
+                raise
             kill_leftovers(process)
-            if size_of(out) > OUTPUT_CAP_BYTES:
+            if printed(out, err) > OUTPUT_CAP_BYTES:
                 raise too_much()
             stdout, stderr = output_of(out), output_of(err)
     except OSError as error:

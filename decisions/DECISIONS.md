@@ -120,9 +120,15 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   the child only. With a key, a token or a cloud provider set, the CLI signs in with that and `/usage` has no plan to
   show; the two session markers would have it believe it runs nested inside the caller's session.
   `CLAUDE_CODE_OAUTH_TOKEN` stays: it is a claude.ai login, the only one some machines have.
-- **The CLI's output is capped at 16 MiB** (`OUTPUT_CAP_BYTES`): its size is checked every 50 ms while it runs, and
-  past the cap its tree is killed and the reading fails with that reason, so a runaway CLI cannot fill the disk or
-  the memory. A `/usage` answer is a few kilobytes.
+- **The CLI's output is capped at 16 MiB** (`OUTPUT_CAP_BYTES`), stdout and stderr counted together: their summed
+  size is checked every 50 ms while it runs and once more after it exits, and past the cap its tree is killed and the
+  reading fails with that reason, so a runaway CLI cannot fill the disk or the memory on either stream. The sum, not
+  a cap per stream, so that the bound on the disk is one figure. A `/usage` answer is a few kilobytes.
+- **Any exit from the wait kills the CLI's tree.** The CLI runs in a session or group of its own, so the caller's
+  Ctrl-C never reaches it: whatever ends the wait (a KeyboardInterrupt, an OSError from reading the output's size,
+  any other exception) kills the tree first, if the CLI still runs, or its leftovers (`kill_leftovers`) if it has
+  just exited. A KeyboardInterrupt then goes on as it is, never swallowed; an OSError becomes the reading's failure,
+  so the last good reading is given.
 - **Helpers are killed after a normal exit too, on POSIX only** (`kill_leftovers`): the CLI's session keeps its id
   while any member lives, so `killpg` can only hit the CLI's own helpers. Not on Windows: once the CLI has exited,
   its process id can be reused at once, and `taskkill /T` would stop an unrelated process; a job object would do it
