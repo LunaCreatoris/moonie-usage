@@ -10,7 +10,9 @@ a sparse checkout. It now has a repository of its own, which holds only the plug
 with source `./`. Install is `claude plugin marketplace add <path-or-git-url>` then
 `claude plugin install moonie-usage@moonie-usage`; one `claude plugin validate .` checks both manifests. The history
 starts fresh: the old commits stay in the toolbox repository. The repository is local only (no remote), because the
-Agent SDK terms forbid offering the reading to others as a product. Undoing it means moving the folder back under a
+Agent SDK terms forbid offering the reading to others as a product. As the root is the plugin, `CLAUDE.md`, `wiki/`
+and `decisions/` are copied into each user's plugin cache along with it: harmless, as Claude Code reads none of them
+there. Undoing it means moving the folder back under a
 multi-plugin marketplace and restoring `--sparse` in the README and its test.
 
 ## D2. Everything renamed to moonie-usage, settings to MOONIE_USAGE_* (2026-12-22)
