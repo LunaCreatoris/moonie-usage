@@ -1038,3 +1038,34 @@ def test_a_reader_stopped_by_a_signal_leaves_no_cli_behind(env, claude, tmp_path
             status.wait()
         if pid is not None and alive(pid):
             os.kill(pid, signal.SIGKILL)
+
+
+# How long Claude Code's Bash tool lets a command run by default (two minutes) before it stops it: the skill's
+# command must end within it, or the agent gets no output at all.
+BASH_TOOL_TIMEOUT_S = 120
+
+
+def test_a_reading_queued_behind_a_hung_one_ends_within_the_bash_tool_time_limit(env):
+    # Repro: the claude CLI hangs (no network). Agent A holds the lock while its CLI runs to the time limit and is
+    # killed (TIMEOUT_S + KILL_WAIT_S); agent B, waiting, then gets the lock, finds no young reading (A's failed) and
+    # runs a CLI of its own to the time limit too: 2 * 65 s = 130 s, past the Bash tool's 120 s. The tool stops B,
+    # which shows nothing (and, see the test above, leaves its CLI running).
+    lock = held(env)
+    clock, move = moving_clock()
+    start = clock()
+    hung = reader.usage.TIMEOUT_S + reader.KILL_WAIT_S
+
+    def sleep(seconds):
+        move(seconds)
+        if clock() - start >= hung:
+            lock.release()
+
+    def fetch(folder):
+        move(hung)
+        raise RuntimeError("`claude -p /usage` gave no answer within 60 s")
+
+    try:
+        reader.current(env, clock, fetch, sleep)
+    finally:
+        lock.release()
+    assert clock() - start < BASH_TOOL_TIMEOUT_S, f"the reading took {clock() - start:g} s"
