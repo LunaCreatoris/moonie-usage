@@ -873,3 +873,63 @@ def test_a_cli_that_printed_past_the_output_cap_and_exited_is_refused(env, claud
     monkeypatch.setattr(reader, "OUTPUT_CAP_BYTES", 1024)
     with pytest.raises(RuntimeError, match="printed more than"):
         reader.run_cli(tmp_path / "work", env)
+
+
+# ---------------------------------------------------------------------- round 3: the CLI run, bounded on every path
+
+# A fake claude that floods its error output, then hangs: 4 MiB on stderr, then no answer for 30 s.
+STDERR_FLOOD_FAKE = """
+import sys, time
+chunk = "x" * 65536
+for _ in range(64):
+    sys.stderr.write(chunk)
+sys.stderr.flush()
+time.sleep(30)
+"""
+
+
+def test_a_cli_that_floods_its_error_output_is_stopped_at_the_output_cap(env, claude, tmp_path, monkeypatch):
+    # Repro: only stdout's size is polled (wait_for checks `out`, never `err`). A CLI writing past the cap on stderr
+    # is not stopped: it fills the disk until the time limit, and the reading then fails with "gave no answer",
+    # not the cap D7 promises for "the CLI's output".
+    (claude.folder / "fake_claude.py").write_text(STDERR_FLOOD_FAKE, encoding="utf-8")
+    monkeypatch.setattr(reader, "OUTPUT_CAP_BYTES", 1024 * 1024)
+    with pytest.raises(RuntimeError, match="printed more than 1 MiB"):
+        reader.run_cli(tmp_path / "work", env, timeout=6)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [KeyboardInterrupt(), OSError(5, "Input/output error")],
+    ids=["interrupted (Ctrl-C)", "output size unreadable"],
+)
+def test_a_reading_that_ends_while_the_cli_runs_leaves_no_cli_behind(env, claude, tmp_path, monkeypatch, fault):
+    # Repro: the CLI runs in a session of its own, so the caller's Ctrl-C never reaches it, and wait_for() kills
+    # its tree only on the time limit or the cap. An exception raised while waiting (KeyboardInterrupt from Ctrl-C
+    # on `just status`, an OSError from fstat on a failing disk) unwinds run_cli() and leaves the CLI running.
+    claude.answer(scoped_stream(), sleep=30)
+    started = []
+    real_popen = subprocess.Popen
+
+    def popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+        started.append(process)
+        return process
+
+    def size_of(handle):
+        raise fault
+
+    monkeypatch.setattr(reader.subprocess, "Popen", popen)
+    monkeypatch.setattr(reader, "size_of", size_of)
+    try:
+        with pytest.raises((KeyboardInterrupt, RuntimeError)):
+            reader.run_cli(tmp_path / "work", env, timeout=20)
+        (process,) = started
+        time.sleep(0.5)
+        assert process.poll() is not None, "the claude CLI is still running after the reading ended"
+    finally:
+        for process in started:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+
