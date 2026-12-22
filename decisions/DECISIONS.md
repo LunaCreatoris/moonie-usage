@@ -139,8 +139,10 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
   whose folder cannot be searched (`is_file` raising `PermissionError`) is skipped rather than ending the search.
 - **Output files that cannot be made** (a full or read-only folder) fail the reading with the reason, so the last
   good reading is given, like any other failed reading.
-- **The last good reading has numbers**: a reading whose windows were all rejected (D8) never wins over an older one
-  with real percents; among readings alike, one dated in the past wins over one dated in the future.
+- **The last good reading has numbers**: a reading none of whose windows the views would show never wins over an older
+  one with real percents; among readings alike, one dated in the past wins over one dated in the future. "Shows" is
+  `usage.live()`, the views' own check (a percent from 0 to `MAX_PERCENT`, a reset time to come), called by
+  `has_numbers()` rather than copied, so the choice and the views cannot disagree.
 - **A CLI that exits 0 with only an error on stderr** reports that error (trimmed, 200 characters), not the login
   hint.
 - **Writes that fail do not lose the reading.** A fresh reading that cannot be stored is still given, its note says

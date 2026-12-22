@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import functools
 import hashlib
-import math
 import os
 import shutil
 import signal
@@ -289,16 +288,13 @@ def covers(feed, last, now):
     return usage.live(feed.get("five_hour"), now) is not None or bool((last or {}).get("no_five_hour"))
 
 
-def has_numbers(record):
-    """Whether a reading holds at least one window with a percent: one whose windows were all rejected shows nothing."""
+def has_numbers(record, now):
+    """Whether a reading holds at least one window the views show (usage.live): one whose windows were all rejected,
+    out of range or past their reset shows nothing."""
     windows = [record.get("five_hour"), record.get("seven_day")]
     if isinstance(record.get("rows"), list):
         windows += record["rows"]
-    for window in windows:
-        percent = window.get("used_percentage") if isinstance(window, dict) else None
-        if isinstance(percent, int | float) and not isinstance(percent, bool) and math.isfinite(percent):
-            return True
-    return False
+    return any(usage.live(window, now) is not None for window in windows)
 
 
 def newest(now, *records):
@@ -313,7 +309,7 @@ def newest(now, *records):
     ]
     if not found:
         return None
-    return max(found, key=lambda record: (has_numbers(record), record["written_at"] <= now, record["written_at"]))
+    return max(found, key=lambda record: (has_numbers(record, now), record["written_at"] <= now, record["written_at"]))
 
 
 def clear_old_locks(env):
