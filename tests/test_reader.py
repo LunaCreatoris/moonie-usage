@@ -684,3 +684,58 @@ def test_a_lock_put_back_while_a_third_process_takes_it_never_has_two_holders(en
         d_thread[0].join(5)
     assert taken.get("C") and taken.get("D") is not None, taken
     assert not (taken["C"] and taken["D"]), "two processes hold the reading lock at once"
+
+
+# ---------------------------------------------------------------------- round 2: running the CLI
+
+
+def test_temporary_output_files_that_cannot_be_made_give_the_last_good_reading(env, claude, monkeypatch):
+    # Repro: the folder that holds the reading is full or read-only (MOONIE_USAGE_FILE may put it outside the state
+    # folder, where the lock lives). tempfile.TemporaryFile() raises OSError in run_cli(); usage.reading() only
+    # catches RuntimeError, so current() raises and the view says "usage: unknown (...)" instead of the last good
+    # reading with its reason.
+    store(env, NOW - 600, 33.0)
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(reader.tempfile, "TemporaryFile", full)
+    record, note = reader.current(env, lambda: NOW)
+    assert record is not None and record["seven_day"]["used_percentage"] == 33.0
+    assert note.startswith("last good reading"), note
+
+
+def test_a_path_entry_that_cannot_be_searched_does_not_hide_the_next_one(env, claude, tmp_path, monkeypatch):
+    # Repro: the PATH holds a folder without search permission before the one with claude (another user's bin, a
+    # mount gone stale). Path.is_file() raises PermissionError there rather than returning False (seen on Python
+    # 3.12 and 3.13 with a folder in mode 000; simulated here, so that it runs on every OS). find_claude() lets it
+    # escape: no claude is found, and the OSError leaves the reading without its last good one.
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    real_is_file = Path.is_file
+
+    def is_file(self):
+        if self.parent == locked:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_is_file(self)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    env["PATH"] = os.pathsep.join([str(locked), str(claude.folder)])
+    found = reader.find_claude(env)
+    assert found is not None and Path(found).parent == claude.folder
+
+
+def test_a_path_entry_starting_with_a_tilde_names_the_home_folder(env, claude, tmp_path, monkeypatch):
+    # Repro: PATH="~/.local/bin:..." written with quotes in a shell profile (the native installer's folder). bash
+    # expands the tilde when it searches the PATH, so `claude` runs from the shell; find_claude() makes the entry
+    # absolute from the current folder instead (<cwd>/~/.local/bin), finds nothing, and says claude is not on the
+    # PATH. It also searches a folder named "~" under the current one.
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    env["HOME"] = env["USERPROFILE"] = str(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    env["PATH"] = os.path.join("~", claude.folder.name)
+    found = reader.find_claude(env)
+    assert found is not None and Path(found).parent.resolve() == claude.folder.resolve()
