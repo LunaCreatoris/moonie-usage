@@ -134,3 +134,31 @@ def test_a_real_process_reads_stdin_and_exits_zero(env):
     assert result.returncode == 0, result.stderr
     assert result.stdout == "5h 24% · 7d 41%\n"
     assert reader.statusline_path(env).is_file()
+
+
+# ------------------------------------------------------------- breaker: odd status-line inputs
+
+
+def test_a_reset_time_in_milliseconds_does_not_take_the_views_down(env):
+    # Reproduction: resets_at sent in milliseconds (FIVE_HOUR_RESET * 1000) passes window_of() (any positive number),
+    # is written, then both views die on datetime.fromtimestamp(): "usage: unknown (year 62011 is out of range)".
+    data = {
+        "rate_limits": {
+            "five_hour": {"used_percentage": 10, "resets_at": FIVE_HOUR_RESET * 1000},
+            "seven_day": {"used_percentage": 20, "resets_at": WEEKLY_RESET * 1000},
+        }
+    }
+    feed(env, data)
+
+    def failing(folder):
+        raise RuntimeError("no CLI here")
+
+    for argv in (["--markdown"], []):
+        out = io.StringIO()
+        status.main(argv, env=env, now=NOW + 5, stdout=out, fetch=failing)
+        assert not out.getvalue().startswith("usage: unknown"), out.getvalue()
+
+
+def test_a_negative_zero_percent_is_not_printed_with_a_minus_sign(env):
+    # Reproduction: used_percentage -0.0 passes window_of() (-0.0 < 0 is false) and the status line prints "7d -0%".
+    assert feed(env, {"rate_limits": {"seven_day": {"used_percentage": -0.0, "resets_at": WEEKLY_RESET}}}) == "7d 0%\n"

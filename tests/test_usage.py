@@ -257,3 +257,24 @@ def test_a_record_survives_a_round_trip_through_its_file(tmp_path):
     path = tmp_path / "usage.json"
     usage.write_atomic(path, record)
     assert usage.read(path) == json.loads(json.dumps(record))
+
+
+# ------------------------------------------------------------- breaker: the stream
+
+
+@pytest.mark.parametrize("separator", [" ", " ", "\x85"])
+def test_a_line_separator_inside_a_json_string_does_not_split_the_line(separator):
+    # Reproduction: JSON (and Node's JSON.stringify) leaves U+2028, U+2029 and U+0085 raw inside strings, but
+    # str.splitlines() breaks a line on them, so a valid stream is refused as "line 2 ... is not JSON".
+    text = stream(report([limit("weekly_all", 10)])).replace('"usage"', f'"us{separator}age"', 1)
+    found = usage.parse_stream(text)
+    assert found["report"]["rate_limits"]["limits"][0]["percent"] == 10
+
+
+def test_a_stream_with_two_usage_reports_fails_rather_than_keeping_the_last():
+    # Reproduction: two assistant lines each carry a usage_report (10% then 90%); parse_stream silently keeps the
+    # second, although parsing is meant to be strict and never guess which number is right.
+    text = stream(report([limit("weekly_all", 10)]))
+    text += json.dumps({"type": "assistant", "usage_report": report([limit("weekly_all", 90)])}) + "\n"
+    with pytest.raises(usage.ShapeError):
+        usage.parse_stream(text)

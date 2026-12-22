@@ -286,3 +286,34 @@ def test_a_cli_that_prints_garbage_fails_loudly(env, claude):
     claude.answer("Welcome!\n" + scoped_stream())
     record, note = reader.current(env, lambda: NOW)
     assert record is None and note == "line 1 of the /usage stream is not JSON"
+
+
+# ------------------------------------------------------------- breaker: stale or odd state files
+
+
+def test_a_young_status_line_reading_whose_windows_have_reset_does_not_cover_the_plan(env):
+    # Reproduction: the status line wrote both windows 5 s ago with reset times already past (Claude Code sends the
+    # last values it saw); covers() only checks the windows are present, so current() returns that reading, which
+    # every view shows as unknown, instead of running the CLI.
+    record = {
+        "five_hour": {"used_percentage": 10.0, "resets_at": int(NOW - 3600)},
+        "seven_day": {"used_percentage": 20.0, "resets_at": int(NOW - 60)},
+        "rows": [],
+        "source": "statusline",
+        "written_at": int(NOW - 5),
+    }
+    reader.usage.write_atomic(reader.statusline_path(env), record)
+    calls = []
+    found, note = reader.current(env, lambda: NOW, lambda folder: calls.append(folder) or answer(30))
+    assert calls, "the CLI should run when the status-line windows are past their reset"
+    assert note == "fresh" and found["seven_day"]["used_percentage"] == 30.0
+
+
+def test_a_reading_from_the_future_is_not_the_last_good_one(env):
+    # Reproduction: usage.json says written_at = NOW + 1 day (clock skew or a corrupted file); when a reading fails,
+    # newest() takes it over a real status-line reading from 5 minutes ago, and the plain view says "-86400 s old".
+    store(env, NOW + 24 * 3600, 99.0)
+    feed(env, NOW - 300, 41.0, five_hour=20.0)
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert record.get("source") == "statusline", record
+    assert record["seven_day"]["used_percentage"] == 41.0
