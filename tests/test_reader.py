@@ -1271,3 +1271,25 @@ def test_a_stop_signal_while_the_cli_starts_still_kills_it(env, claude, tmp_path
     finally:
         signal.signal(number, before)
         (claude.folder / "stop").write_text("", encoding="utf-8")
+
+
+# ---------------------------------------------------------------------- round 5: a fresh failure, reused
+
+
+def test_a_reading_dated_in_the_future_does_not_defeat_a_fresh_failure(env):
+    # Repro: the clock was set back (it ran an hour ahead, or a cache file holds a date to come), so the stored
+    # reading is dated after the failure although it was stored before it. just_failed() takes it for "a reading
+    # stored since" and lets every reading queued behind a hung CLI run its own, one time limit each: the measure of
+    # D7 is gone until a reading succeeds.
+    store(env, NOW + 3600, 33.0)
+    calls = []
+
+    def hung(folder):
+        calls.append(folder)
+        raise RuntimeError("`claude -p /usage` gave no answer within 60 s")
+
+    reader.current(env, lambda: NOW, hung)
+    record, note = reader.current(env, lambda: NOW + 30, hung)
+    assert len(calls) == 1, "a reading dated in the future made the CLI run again within the cache window"
+    assert note == "last good reading, as a reading just failed: `claude -p /usage` gave no answer within 60 s"
+    assert record["seven_day"]["used_percentage"] == 33.0
