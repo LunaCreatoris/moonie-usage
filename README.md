@@ -12,13 +12,15 @@ Needs Claude Code 2.1.332 or later (the version it is tested with), on the `PATH
 claude.ai login, and Python 3.10 or later. Nothing else is installed: no Node.js, no npm, no SDK. The development
 recipes need Python 3.13.
 
-This repository is both the plugin and its own marketplace. Add it from a clone (its folder) or from a git URL,
-then install the plugin:
+This repository, [LunaCreatoris/moonie-usage](https://github.com/LunaCreatoris/moonie-usage) on GitHub, is both the
+plugin and its own marketplace. Add it from GitHub, then install the plugin:
 
 ```text
-claude plugin marketplace add <path-or-git-url>
+claude plugin marketplace add LunaCreatoris/moonie-usage
 claude plugin install moonie-usage@moonie-usage
 ```
+
+The path of a local clone's folder works in place of `LunaCreatoris/moonie-usage` too.
 
 Update:
 

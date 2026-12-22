@@ -27,8 +27,9 @@ something heavy.
 You need Claude Code 2.1.332 or later, signed in with your claude.ai account and found as `claude` by your terminal,
 and Python 3.10 or later. Nothing else is installed: no Node.js, no npm, no SDK.
 
-1. Add the plugin's marketplace, from a clone of its repository (its folder) or from its git URL:
-   `claude plugin marketplace add <path-or-git-url>`
+1. Add the plugin's marketplace from GitHub:
+   `claude plugin marketplace add LunaCreatoris/moonie-usage`
+   (the path of a local clone's folder works in place of `LunaCreatoris/moonie-usage` too)
 2. Install the plugin: `claude plugin install moonie-usage@moonie-usage`
 
 To update: `claude plugin marketplace update moonie-usage`, then `claude plugin update moonie-usage@moonie-usage`.
