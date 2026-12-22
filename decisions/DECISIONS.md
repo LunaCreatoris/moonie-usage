@@ -195,7 +195,9 @@ test, and the status-line reading of `reader.current`.
     reading was stored since: dated after the failure and not after now, so that a reading dated in the future (a
     clock set back, a corrupted file) does not defeat it. A hung CLI then costs one time limit per cache window,
     not one per agent queued behind it. The budget alone would keep each reading under 120 s, but every agent
-    would still run its own hung CLI in turn.
+    would still run its own hung CLI in turn. A reading ended by Ctrl-C or a stop signal (`Stopped`, raised by
+    `StopGuard` when the previous handler goes on) is never recorded: it says nothing of the CLI, and the next
+    reading runs it again.
   Undoing it means going back to `LOCK_WAIT_S` = 80 s and removing `keep_failure` and `just_failed`.
 - **`ANTHROPIC_BASE_URL` is dropped from the CLI's environment** as well: it redirects the CLI to another server
   (a proxy or another provider), which has no claude.ai plan to report.

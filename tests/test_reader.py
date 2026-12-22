@@ -1113,6 +1113,32 @@ def test_a_fresh_failure_is_reused_without_running_the_cli_again(env):
     assert len(calls) == 2, "a failure older than the cache window must not stop a new reading"
 
 
+def test_a_reading_ended_by_a_stop_signal_is_not_kept_as_a_failure(env):
+    # A stop signal whose previous handler goes on fails the reading, but says nothing of the CLI: the next reading,
+    # within the cache window, must run it again rather than reuse that failure.
+    import signal
+
+    number = reader.STOP_SIGNALS[0]
+    store(env, NOW - 600, 33.0)
+
+    def stopped(folder):
+        with reader.stopped_by_signals():
+            signal.raise_signal(number)
+        pytest.fail("the stop signal did not end the reading")
+
+    seen = []
+    before = signal.signal(number, lambda found, frame: seen.append(found))
+    try:
+        record, note = reader.current(env, lambda: NOW, stopped)
+    finally:
+        signal.signal(number, before)
+    assert seen == [number]
+    assert note.startswith("last good reading, as this one failed: the reading was stopped by SIG"), note
+    assert not reader.failure_path(env).exists(), "a failure caused by a stop signal was stored"
+    record, note = reader.current(env, lambda: NOW + 5, lambda folder: answer(45))
+    assert note == "fresh" and record["seven_day"]["used_percentage"] == 45.0
+
+
 def test_a_fresh_failure_without_a_good_reading_says_why(env):
     reader.current(env, lambda: NOW, failing)
     assert reader.current(env, lambda: NOW + 1, lambda folder: pytest.fail("the CLI ran again")) == (

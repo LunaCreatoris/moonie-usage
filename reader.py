@@ -196,6 +196,10 @@ STOP_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGHUP", "SI
 GUARDED_SIGNALS = (signal.SIGINT, *STOP_SIGNALS)
 
 
+class Stopped(RuntimeError):
+    """A reading ended by Ctrl-C or a stop signal whose handler went on: never kept as the CLI's failure."""
+
+
 class StopGuard:
     """While the CLI runs, Ctrl-C and the stop signals are recorded, never raised: a handler that raised (Python's
     own KeyboardInterrupt included) could land anywhere, inside Popen before the CLI's process is known, inside the
@@ -281,7 +285,7 @@ class StopGuard:
             # A KeyboardInterrupt already on its way goes on as it is, never swallowed.
             return False
         # The handler there was before chose to go on: this reading ends as failed.
-        raise RuntimeError(f"the reading was stopped by {signal.Signals(self.number).name}") from None
+        raise Stopped(f"the reading was stopped by {signal.Signals(self.number).name}") from None
 
 
 def stopped_by_signals():
@@ -380,7 +384,7 @@ def run_in(claude, folder, env, timeout, guard):
         with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
             if guard.number is not None:
                 # Stopped before the CLI started: it is not started at all.
-                raise RuntimeError("the reading was stopped before the CLI started")
+                raise Stopped("the reading was stopped before the CLI started")
             process = start(claude, folder, env, out, err)
             try:
                 guard.watch(process)
@@ -496,8 +500,18 @@ def current(env, clock=time.time, fetch=None, sleep=time.sleep, monotonic=time.m
         failed = just_failed(env, usage.read(usage_path(env)), clock())
         if failed:
             return failed
-        record, note = usage.reading(usage_env, clock, fetch)
-        if record is None:
+        stopped = []
+
+        def watched(folder):
+            try:
+                return fetch(folder)
+            except Stopped:
+                stopped.append(True)
+                raise
+
+        record, note = usage.reading(usage_env, clock, watched)
+        # A reading a stop signal ended says nothing of the CLI: the next one runs it again.
+        if record is None and not stopped:
             keep_failure(env, clock(), note)
     finally:
         lock.release()
