@@ -134,3 +134,13 @@ def test_a_real_process_reads_stdin_and_exits_zero(env):
     assert result.returncode == 0, result.stderr
     assert result.stdout == "5h 24% · 7d 41%\n"
     assert reader.statusline_path(env).is_file()
+
+
+def test_a_status_line_that_cannot_store_its_reading_still_shows_it(env, monkeypatch):
+    # Repro: the state folder is full or read-only. The write fails, and the line Claude Code shows becomes
+    # "usage: unknown (...)" although the input carried both windows.
+    def full(path, record):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(reader.usage, "write_atomic", full)
+    assert feed(env, payload()) == "5h 24% · 7d 41%\n"

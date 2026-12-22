@@ -376,3 +376,35 @@ def test_a_cli_that_exits_zero_with_only_an_error_on_stderr_says_that_error(env,
     record, note = reader.current(env, lambda: NOW)
     assert record is None
     assert "the settings could not be loaded" in note
+
+
+# ---------------------------------------------------------------------- state folder I/O, broken on purpose
+
+
+def test_a_fresh_reading_that_cannot_be_stored_is_still_given(env, monkeypatch):
+    # Repro: the disk is full (or the state folder read-only) when the fresh reading is written. write_atomic raises
+    # OSError, which current() does not catch: the reading just obtained is lost and the caller gets an exception.
+    def full(path, record):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(reader.usage, "write_atomic", full)
+    record, note = reader.current(env, lambda: NOW, lambda folder: answer(41))
+    assert record is not None and record["seven_day"]["used_percentage"] == 41.0
+
+
+def test_a_state_folder_where_the_lock_cannot_be_made_gives_the_last_good_reading(env, monkeypatch):
+    # Repro: the state folder became read-only (permissions, a full or read-only volume) with a good reading in it.
+    # take_lock() lets the PermissionError of mkdir escape, so current() raises instead of giving the last good one.
+    store(env, NOW - 600, 33.0)
+    real_mkdir = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self.name == reader.lock_path(env).name:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert record is not None and record["seven_day"]["used_percentage"] == 33.0
+    assert note.startswith("last good reading")
+
