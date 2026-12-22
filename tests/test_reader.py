@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -1421,3 +1422,45 @@ def test_a_ctrl_c_while_the_cli_starts_still_kills_it(env, claude, tmp_path, mon
         assert not beating(beat), "the claude CLI still runs after a Ctrl-C landed while it started"
     finally:
         (claude.folder / "stop").write_text("", encoding="utf-8")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGHUP is a POSIX signal; Windows has none")
+def test_sighups_sent_until_the_reader_ends_leave_no_cli_and_no_traceback(env, claude, tmp_path):
+    # Coverage: the 50 ms gap of the test above usually lets the reader end before its second SIGHUP. Here SIGHUPs go
+    # out without pause until the reader is gone, so that several land during the cleanup and the handlers' restore.
+    import signal
+
+    (claude.folder / "fake_claude.py").write_text(PID_FAKE, encoding="utf-8")
+    pid_file = claude.folder / "pid"
+    status = subprocess.Popen(
+        [sys.executable, str(HERE / "status.py")],
+        env={**os.environ, **env},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    pid = None
+    try:
+        deadline = time.monotonic() + 20
+        while not (pid_file.exists() and pid_file.read_text(encoding="utf-8")):
+            assert time.monotonic() < deadline, "the fake claude never started"
+            assert status.poll() is None, "status.py ended before the CLI started"
+            time.sleep(0.05)
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        sent, deadline = 0, time.monotonic() + 10
+        while status.poll() is None and time.monotonic() < deadline:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(status.pid, signal.SIGHUP)
+                sent += 1
+        _, errors = status.communicate(timeout=10)
+        time.sleep(0.5)
+        assert sent >= 2, f"only {sent} SIGHUP reached the reader"
+        assert status.returncode == -signal.SIGHUP, status.returncode
+        assert errors == b"", errors
+        assert not alive(pid), "the claude CLI still runs after a stream of SIGHUPs"
+    finally:
+        if status.poll() is None:
+            status.kill()
+            status.communicate()
+        if pid is not None and alive(pid):
+            os.kill(pid, signal.SIGKILL)
