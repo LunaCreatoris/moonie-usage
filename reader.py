@@ -197,47 +197,75 @@ else:
 STOP_SIGNALS = tuple(getattr(signal, name) for name in ("SIGTERM", "SIGHUP", "SIGBREAK") if hasattr(signal, name))
 
 
-class Stopped(BaseException):
-    """A stop signal received while the CLI runs: a BaseException, like KeyboardInterrupt, so that only the cleanup
-    that kills the CLI's tree sees it."""
+class StopGuard:
+    """While the CLI runs, the stop signals are recorded, never raised: a handler that raised could land anywhere,
+    inside Popen before the CLI's process is known, inside the cleanup before the kill is sent, or inside the
+    restore of the handlers, and leave the CLI running or a traceback behind (decision D7).
 
-    def __init__(self, number):
-        super().__init__(number)
-        self.number = number
+    The handler records the first signal and, once the CLI's process is known (`watch`), kills its tree itself; a
+    signal that came while the CLI started is acted on as soon as its process is known. Killing twice is harmless.
+    On exit, the handlers there were before are put back, then the recorded signal is raised again under them,
+    which, by default, ends the process with that signal's conventional status. A signal set to be ignored (nohup)
+    stays ignored. Only the main thread can set handlers: elsewhere, nothing changes.
+    """
 
+    def __init__(self):
+        self.number = None
+        self.process = None
+        self.previous = {}
 
-@contextlib.contextmanager
-def stopped_by_signals():
-    """While the CLI runs, a stop signal raises Stopped, so that the CLI's tree is killed (it runs in a session or
-    group of its own, which the signal never reaches); then the signal is raised again under the handler there was
-    before, which, by default, ends the process with that signal's conventional status. A signal set to be ignored
-    (nohup) stays ignored. Only the main thread can set handlers: elsewhere, nothing changes."""
-    previous = {}
+    def handler(self, number, frame):
+        # Only records and kills: a second signal during the cleanup or the restore just records again.
+        if self.number is None:
+            self.number = number
+        self.kill()
 
-    def handler(number, frame):
-        raise Stopped(number)
+    def kill(self):
+        process = self.process
+        # A reaped process's id may already be another process's: only a CLI not yet reaped is killed here.
+        if process is None or process.returncode is not None:
+            return
+        with contextlib.suppress(Exception):
+            kill_tree(process)
 
-    try:
-        for number in STOP_SIGNALS:
-            if signal.getsignal(number) is not signal.SIG_IGN:
-                previous[number] = signal.signal(number, handler)
-    except ValueError:
-        pass
-    try:
-        yield
-    except Stopped as stop:
-        restore(previous)
-        previous = {}
-        signal.raise_signal(stop.number)
+    def watch(self, process):
+        """The CLI's process, once Popen has returned: killed at once when a stop signal came while it started."""
+        self.process = process
+        if self.number is not None:
+            self.kill()
+
+    def forget(self):
+        """The CLI is reaped: nothing is left for the handler to kill."""
+        self.process = None
+
+    def __enter__(self):
+        try:
+            for number in STOP_SIGNALS:
+                if signal.getsignal(number) is not signal.SIG_IGN:
+                    self.previous[number] = signal.signal(number, self.handler)
+        except ValueError:
+            pass
+        return self
+
+    def __exit__(self, kind, error, trace):
+        self.forget()
+        # Our handler only records, so a signal landing in this loop cannot interrupt it.
+        previous, self.previous = self.previous, {}
+        for number, handler in previous.items():
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
+        if self.number is None:
+            return False
+        signal.raise_signal(self.number)
+        if kind is not None and issubclass(kind, KeyboardInterrupt):
+            # Ctrl-C goes on as it is, never swallowed.
+            return False
         # The handler there was before chose to go on: this reading ends as failed.
-        raise RuntimeError(f"the reading was stopped by {signal.Signals(stop.number).name}") from None
-    finally:
-        restore(previous)
+        raise RuntimeError(f"the reading was stopped by {signal.Signals(self.number).name}") from None
 
 
-def restore(previous):
-    for number, handler in previous.items():
-        signal.signal(number, signal.SIG_DFL if handler is None else handler)
+def stopped_by_signals():
+    """The guard of the stop signals while the CLI runs (StopGuard), as a context manager."""
+    return StopGuard()
 
 
 def output_of(handle):
@@ -288,7 +316,7 @@ def run_cli(folder, env=None, timeout=None):
 
     Its output goes to temporary files, not pipes: a helper the CLI leaves behind cannot then hold a pipe open and
     keep the reader waiting. On a timeout, past OUTPUT_CAP_BYTES of output, or on any exception while it runs
-    (Ctrl-C, or a stop signal: stopped_by_signals), its whole process tree is killed; after a normal exit, the
+    (Ctrl-C), or on a stop signal (StopGuard), its whole process tree is killed; after a normal exit, the
     helpers it left are (kill_leftovers).
     """
     env = dict(os.environ) if env is None else env
@@ -296,14 +324,17 @@ def run_cli(folder, env=None, timeout=None):
     claude = find_claude(env)
     if claude is None:
         raise RuntimeError("`claude` is not on the PATH: install Claude Code, or start it from a shell that finds it")
-    with stopped_by_signals():
-        return run_in(claude, folder, env, timeout)
+    with stopped_by_signals() as guard:
+        return run_in(claude, folder, env, timeout, guard)
 
 
-def run_in(claude, folder, env, timeout):
+def run_in(claude, folder, env, timeout, guard):
     try:
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryFile(dir=folder) as out, tempfile.TemporaryFile(dir=folder) as err:
+            if guard.number is not None:
+                # Stopped before the CLI started: it is not started at all.
+                raise RuntimeError("the reading was stopped before the CLI started")
             try:
                 process = subprocess.Popen(
                     [claude, *COMMAND],
@@ -316,6 +347,7 @@ def run_in(claude, folder, env, timeout):
                 )
             except OSError as error:
                 raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
+            guard.watch(process)
             try:
                 code = wait_for(process, out, err, timeout)
             except BaseException:
@@ -326,6 +358,9 @@ def run_in(claude, folder, env, timeout):
                 else:
                     kill_leftovers(process)
                 raise
+            finally:
+                if process.returncode is not None:
+                    guard.forget()
             kill_leftovers(process)
             if printed(out, err) > OUTPUT_CAP_BYTES:
                 raise too_much()

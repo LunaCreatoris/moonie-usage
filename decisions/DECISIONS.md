@@ -136,16 +136,25 @@ Undoing it means deleting `statusline.py` and its test, and the status-line bran
 - **A stop signal kills the CLI's tree too, then ends the reader as that signal would.** Claude Code's Bash tool
   (its time limit, the user's Esc), `kill` and a closed terminal send SIGTERM or SIGHUP; Python's default handlers
   end the reader at once, without the cleanup above, and the CLI, in a session of its own, never gets the signal.
-  While the CLI runs, and only then, `stopped_by_signals()` in `reader.py` sets a handler for SIGTERM, SIGHUP and,
-  on Windows, SIGBREAK (Ctrl-Break) that raises `Stopped`, a BaseException that the cleanup sees like Ctrl-C. Once
-  the tree is killed, the handlers there were before are put back and the signal is raised again under them: by
-  default the process ends with that signal's conventional status. A signal set to be ignored (`nohup`) is left
-  ignored; a previous handler that goes on makes the reading fail with the signal's name. This is OS integration
-  by nature (each OS has its own signals): one helper, and the only OS difference is which of the three names the
-  `signal` module has. The end-to-end test sends SIGTERM and SIGHUP to `status.py` on POSIX and skips on Windows
-  with that reason; the tests of the handlers' restore, of an ignored signal and of a previous handler that goes on
-  use the first stop signal the OS has, and run everywhere. Undoing it means removing the helper and its call in
-  `run_cli`.
+  While the CLI runs, and only then, `stopped_by_signals()` in `reader.py` (a `StopGuard`) sets a handler for
+  SIGTERM, SIGHUP and, on Windows, SIGBREAK (Ctrl-Break). **The handler never raises** (round 5): a handler that
+  raised could land anywhere, inside `Popen` before the CLI's process was known, inside the cleanup before the kill
+  was sent (a closed terminal sends SIGHUP twice), or inside the restore of the handlers, and each left the CLI
+  running or a traceback in `status.py`. It records the first signal and, once the CLI's process is known, kills its
+  tree itself; killing is idempotent and never raises, and a process already reaped is never killed (its id may be
+  another process's). A signal that came while `Popen` ran is seen right after it returns, and the CLI is killed
+  then; one that came before `Popen` keeps the CLI from starting. The wait ends because the CLI dies. Once the run
+  and its cleanup are over, the handlers there were before are put back (our handler only records, so a signal in
+  that loop cannot interrupt it) and the recorded signal is raised again under them: by default the process ends
+  with that signal's conventional status. A second signal during the cleanup only records again. A signal set to be
+  ignored (`nohup`) is left ignored; a previous handler that goes on makes the reading fail with the signal's name
+  (a RuntimeError, which `status.py` prints as an unknown reading), and a Ctrl-C goes on as it is. This is OS
+  integration by nature (each OS has its own signals): one helper, and the only OS difference is which of the three
+  names the `signal` module has. The end-to-end tests send SIGTERM, SIGHUP, and two SIGHUPs 50 ms apart to
+  `status.py` on POSIX and skip on Windows with that reason; the tests of a second signal during the cleanup, of a
+  signal while the CLI starts, of the handlers' restore, of an ignored signal and of a previous handler that goes
+  on use the first stop signal the OS has, and run everywhere. Undoing it means removing `StopGuard` and its call
+  in `run_cli`.
 - **A reading ends within 110 s, under the Bash tool's two minutes.** A reading queued behind a hung one waited for
   the lock up to the CLI's time limit and then ran a CLI of its own to that limit: 130 s, past the 120 s after which
   the Bash tool stops the command and the agent sees no output. Two measures, both kept:

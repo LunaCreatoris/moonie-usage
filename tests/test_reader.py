@@ -1293,3 +1293,46 @@ def test_a_reading_dated_in_the_future_does_not_defeat_a_fresh_failure(env):
     assert len(calls) == 1, "a reading dated in the future made the CLI run again within the cache window"
     assert note == "last good reading, as a reading just failed: `claude -p /usage` gave no answer within 60 s"
     assert record["seven_day"]["used_percentage"] == 33.0
+
+
+# ---------------------------------------------------------------------- round 5 fixes: stop signals, clocks, stop()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="SIGHUP is a POSIX signal; Windows has none")
+def test_two_sighups_in_a_row_end_the_reader_by_sighup_with_no_cli_left(env, claude, tmp_path):
+    # A closed terminal sends SIGHUP twice, a few milliseconds apart (the kernel, then the shell). The reader ends
+    # with SIGHUP's status, prints no traceback, and leaves no CLI running.
+    import signal
+
+    (claude.folder / "fake_claude.py").write_text(PID_FAKE, encoding="utf-8")
+    pid_file = claude.folder / "pid"
+    status = subprocess.Popen(
+        [sys.executable, str(HERE / "status.py")],
+        env={**os.environ, **env},
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    pid = None
+    try:
+        deadline = time.monotonic() + 20
+        while not (pid_file.exists() and pid_file.read_text(encoding="utf-8")):
+            assert time.monotonic() < deadline, "the fake claude never started"
+            assert status.poll() is None, "status.py ended before the CLI started"
+            time.sleep(0.05)
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        status.send_signal(signal.SIGHUP)
+        time.sleep(0.05)
+        if status.poll() is None:
+            status.send_signal(signal.SIGHUP)
+        _, errors = status.communicate(timeout=10)
+        time.sleep(0.5)
+        assert status.returncode == -signal.SIGHUP, status.returncode
+        assert errors == b"", errors
+        assert not alive(pid), "the claude CLI still runs after two SIGHUPs"
+    finally:
+        if status.poll() is None:
+            status.kill()
+            status.communicate()
+        if pid is not None and alive(pid):
+            os.kill(pid, signal.SIGKILL)
