@@ -264,26 +264,11 @@ class StopGuard:
         return self
 
     def restore(self):
-        """Put back the handlers there were before, Ctrl-C's last. Ours only records, so a signal still ours cannot
-        interrupt the loop; one already given back goes to the handler there was before, as after the run, and if
-        that handler raises (Ctrl-C), the swap is tried again, the rest is restored, and the exception goes on."""
+        """Put back the handlers there were before, Ctrl-C's last: a signal still ours only records, so until Ctrl-C's
+        own handler is back nothing it does can interrupt the loop (decision D7 says what window is left)."""
         previous, self.previous = self.previous, {}
-        raised = None
         for number, handler in reversed(previous.items()):
-            wanted = signal.SIG_DFL if handler is None else handler
-            while True:
-                try:
-                    signal.signal(number, wanted)
-                    break
-                except (ValueError, TypeError, OSError) as error:
-                    # signal.signal's own errors: trying again would fail again.
-                    raised = raised or error
-                    break
-                except BaseException as error:
-                    # A handler given back raised, before or after the swap: swapping again is harmless.
-                    raised = raised or error
-        if raised is not None:
-            raise raised
+            signal.signal(number, signal.SIG_DFL if handler is None else handler)
 
     def __exit__(self, kind, error, trace):
         self.forget()
@@ -361,22 +346,20 @@ def wait_for(process, out, err, timeout):
 
 
 def start(claude, folder, env, out, err):
-    """Start the CLI. The process object is made before Popen runs, so that whatever leaves Popen once the child
-    exists (an exception raised after the fork) still finds it and kills its tree: nothing else knows the child."""
-    popen = subprocess.Popen
-    process = popen.__new__(popen) if isinstance(popen, type) else None
-    options = dict(stdin=subprocess.DEVNULL, stdout=out, stderr=err, cwd=folder, env=child_env(env), **TREE_OPTIONS)
+    """Start the CLI. StopGuard only records a signal that lands inside Popen, so nothing raises once the child exists:
+    the process is always returned, and `guard.watch` kills it if a signal came meanwhile."""
     try:
-        if process is None:
-            return popen([claude, *COMMAND], **options)
-        process.__init__([claude, *COMMAND], **options)
-        return process
-    except BaseException as error:
-        if getattr(process, "pid", None) is not None and getattr(process, "returncode", 0) is None:
-            stop(process)
-        if isinstance(error, OSError):
-            raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
-        raise
+        return subprocess.Popen(
+            [claude, *COMMAND],
+            stdin=subprocess.DEVNULL,
+            stdout=out,
+            stderr=err,
+            cwd=folder,
+            env=child_env(env),
+            **TREE_OPTIONS,
+        )
+    except OSError as error:
+        raise RuntimeError(f"`claude` could not start ({type(error).__name__})") from error
 
 
 def run_cli(folder, env=None, timeout=None):

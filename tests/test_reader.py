@@ -1399,25 +1399,27 @@ def test_a_cli_that_outlives_its_kill_is_stopped_once_within_the_budget(env, cla
 
 
 def test_a_ctrl_c_while_the_cli_starts_still_kills_it(env, claude, tmp_path, monkeypatch):
-    # Repro: round 5 made a stop signal landing inside Popen safe, but Ctrl-C (SIGINT) still raises wherever it lands.
-    # Python runs the SIGINT handler once fork and exec return, inside Popen (its read of the exec status pipe), so
-    # KeyboardInterrupt leaves Popen before `process` is bound: the `except BaseException` that stops the CLI is not
-    # entered yet, StopGuard has no process to kill, and Popen itself never kills a child it has started. The CLI, in
-    # a session of its own that the terminal's Ctrl-C never reaches, keeps running, a hung one for good.
+    # Repro: round 5 made a stop signal landing inside Popen safe, but Ctrl-C (SIGINT) still raised wherever it
+    # landed. Python runs the SIGINT handler once fork and exec return, inside Popen's own code, so KeyboardInterrupt
+    # left Popen before `process` was bound, StopGuard had no process to kill, and the CLI, in a session of its own
+    # that the terminal's Ctrl-C never reaches, kept running. A real SIGINT is delivered here inside Popen, right
+    # after the child exists: StopGuard only records it, Popen returns, and the CLI is killed as soon as it is known.
+    import signal
+
     (claude.folder / "fake_claude.py").write_text(BEAT_FAKE, encoding="utf-8")
     beat = claude.folder / "heartbeat"
-    real_popen = subprocess.Popen
+    real_execute = subprocess.Popen._execute_child
 
-    class InterruptedPopen(real_popen):
-        def __init__(self, *args, **kwargs):
-            super().__init__(*args, **kwargs)
-            # What the default SIGINT handler does once Popen's own code runs again after the fork.
-            raise KeyboardInterrupt
+    def execute_then_ctrl_c(self, *args, **kwargs):
+        real_execute(self, *args, **kwargs)
+        signal.raise_signal(signal.SIGINT)
 
-    monkeypatch.setattr(reader.subprocess, "Popen", InterruptedPopen)
+    monkeypatch.setattr(subprocess.Popen, "_execute_child", execute_then_ctrl_c)
     try:
-        with pytest.raises(KeyboardInterrupt):
+        with ctrl_c_handler(), pytest.raises(KeyboardInterrupt):
             reader.run_cli(tmp_path / "work", env, timeout=20)
+            pytest.fail("the Ctrl-C did not end the reading")
+        monkeypatch.undo()
         time.sleep(2.0)
         assert not beating(beat), "the claude CLI still runs after a Ctrl-C landed while it started"
     finally:
@@ -1597,8 +1599,8 @@ def test_a_ctrl_c_during_the_swap_of_the_handlers_puts_them_all_back(monkeypatch
 
 
 def test_a_ctrl_c_during_the_restore_still_restores_every_handler(monkeypatch):
-    # A Ctrl-C landing in __exit__'s restore, raised by a handler already given back: the rest is put back too, then
-    # the KeyboardInterrupt goes on.
+    # Ctrl-C's handler is given back last, so a Ctrl-C raised by it, as soon as it is back, finds every other handler
+    # already restored; the KeyboardInterrupt then goes on.
     import signal
 
     seen = []
@@ -1608,12 +1610,12 @@ def test_a_ctrl_c_during_the_restore_still_restores_every_handler(monkeypatch):
 
     before = {number: signal.signal(number, mine) for number in reader.STOP_SIGNALS}
     real_signal = signal.signal
-    raised = []
+    restored = []
 
     def interrupted(number, handler):
         found = real_signal(number, handler)
-        if handler is mine and not raised:
-            raised.append(number)
+        restored.append(number)
+        if number == signal.SIGINT:
             raise KeyboardInterrupt
         return found
 
@@ -1622,7 +1624,7 @@ def test_a_ctrl_c_during_the_restore_still_restores_every_handler(monkeypatch):
             with pytest.raises(KeyboardInterrupt), reader.stopped_by_signals():
                 monkeypatch.setattr(reader.signal, "signal", interrupted)
             monkeypatch.undo()
-            assert raised, "the restore never ran"
+            assert restored and restored[-1] == signal.SIGINT, restored
             assert all(signal.getsignal(number) is mine for number in reader.STOP_SIGNALS)
             assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
     finally:
