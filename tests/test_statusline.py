@@ -162,3 +162,13 @@ def test_a_reset_time_in_milliseconds_does_not_take_the_views_down(env):
 def test_a_negative_zero_percent_is_not_printed_with_a_minus_sign(env):
     # Reproduction: used_percentage -0.0 passes window_of() (-0.0 < 0 is false) and the status line prints "7d -0%".
     assert feed(env, {"rate_limits": {"seven_day": {"used_percentage": -0.0, "resets_at": WEEKLY_RESET}}}) == "7d 0%\n"
+
+
+def test_a_status_line_that_cannot_store_its_reading_still_shows_it(env, monkeypatch):
+    # Repro: the state folder is full or read-only. The write fails, and the line Claude Code shows becomes
+    # "usage: unknown (...)" although the input carried both windows.
+    def full(path, record):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(reader.usage, "write_atomic", full)
+    assert feed(env, payload()) == "5h 24% · 7d 41%\n"

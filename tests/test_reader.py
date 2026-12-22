@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import os
+import threading
 import time
 from pathlib import Path
 
@@ -317,3 +319,171 @@ def test_a_reading_from_the_future_is_not_the_last_good_one(env):
     record, note = reader.current(env, lambda: NOW, failing)
     assert record.get("source") == "statusline", record
     assert record["seven_day"]["used_percentage"] == 41.0
+
+
+# ------------------------------------------------------------------ the child process, broken on purpose
+
+# A fake claude that starts a grandchild of its own, then never answers: the grandchild beats a heartbeat file until
+# it is killed, or until a stop file appears (so a failing test does not leave it running for long).
+ORPHAN_FAKE = """
+import subprocess, sys, time
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+beat, stop = here / "heartbeat", here / "stop"
+loop = (
+    "import sys, time\\n"
+    "from pathlib import Path\\n"
+    "beat, stop = Path(sys.argv[1]), Path(sys.argv[2])\\n"
+    "for count in range(300):\\n"
+    "    if stop.exists():\\n"
+    "        break\\n"
+    "    beat.write_text(str(count))\\n"
+    "    time.sleep(0.1)\\n"
+)
+subprocess.Popen(
+    [sys.executable, "-c", loop, str(beat), str(stop)],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+time.sleep(30)
+"""
+
+
+def test_a_timed_out_cli_leaves_no_process_of_its_own_behind(env, claude, tmp_path):
+    # Repro: a claude that hangs past the time limit after starting a helper process (Claude Code starts several).
+    # The reader kills only the claude it started: the helper keeps running, once per timed-out reading.
+    (claude.folder / "fake_claude.py").write_text(ORPHAN_FAKE, encoding="utf-8")
+    beat = claude.folder / "heartbeat"
+    try:
+        with pytest.raises(RuntimeError, match="gave no answer"):
+            reader.run_cli(tmp_path / "work", env, timeout=1.5)
+        time.sleep(0.5)
+        before = beat.read_text(encoding="utf-8") if beat.exists() else None
+        time.sleep(1.0)
+        after = beat.read_text(encoding="utf-8") if beat.exists() else None
+        assert before == after, "a process started by the timed-out claude is still running"
+    finally:
+        (claude.folder / "stop").write_text("", encoding="utf-8")
+
+
+def test_a_claude_found_through_a_relative_path_entry_still_starts(env, claude, tmp_path, monkeypatch):
+    # Repro: PATH=bin, with bin/claude under the current folder. shutil.which finds `bin/claude`, a relative path,
+    # then the CLI is started with cwd = the state folder, where `bin/claude` does not exist.
+    claude.answer(scoped_stream())
+    monkeypatch.chdir(tmp_path)
+    env["PATH"] = claude.folder.name
+    record, note = reader.current(env, lambda: NOW)
+    assert note == "fresh", note
+
+
+ENV_FAKE = """
+import json, os, sys
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+seen = {"cwd": os.getcwd(), "config": os.environ.get("CLAUDE_CONFIG_DIR")}
+(here / "seen.json").write_text(json.dumps(seen), encoding="utf-8")
+sys.stdout.write((here / "answer.txt").read_text(encoding="utf-8"))
+"""
+
+
+def test_a_relative_claude_config_dir_still_names_the_same_folder_for_the_cli(env, claude, tmp_path, monkeypatch):
+    # Repro: CLAUDE_CONFIG_DIR=config (relative), run from tmp_path. The child gets it as is, but runs in the state
+    # folder, so it reads its login from <state folder>/config: another login, or none.
+    (claude.folder / "fake_claude.py").write_text(ENV_FAKE, encoding="utf-8")
+    (claude.folder / "answer.txt").write_text(scoped_stream(), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config").mkdir()
+    env["CLAUDE_CONFIG_DIR"] = "config"
+    reader.current(env, lambda: NOW)
+    seen = json.loads((claude.folder / "seen.json").read_text(encoding="utf-8"))
+    assert seen["config"] is not None
+    assert (Path(seen["cwd"]) / seen["config"]).resolve() == (tmp_path / "config").resolve()
+
+
+def test_a_cli_that_exits_zero_with_only_an_error_on_stderr_says_that_error(env, claude):
+    # Repro: claude exits 0, prints nothing on stdout and its reason on stderr. The note blames the login type and
+    # drops the CLI's own message.
+    claude.answer("", code=0, stderr="Error: the settings could not be loaded\n")
+    record, note = reader.current(env, lambda: NOW)
+    assert record is None
+    assert "the settings could not be loaded" in note
+
+
+# ---------------------------------------------------------------------- state folder I/O, broken on purpose
+
+
+def test_a_fresh_reading_that_cannot_be_stored_is_still_given(env, monkeypatch):
+    # Repro: the disk is full (or the state folder read-only) when the fresh reading is written. write_atomic raises
+    # OSError, which current() does not catch: the reading just obtained is lost and the caller gets an exception.
+    def full(path, record):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(reader.usage, "write_atomic", full)
+    record, note = reader.current(env, lambda: NOW, lambda folder: answer(41))
+    assert record is not None and record["seven_day"]["used_percentage"] == 41.0
+
+
+def test_a_state_folder_where_the_lock_cannot_be_made_gives_the_last_good_reading(env, monkeypatch):
+    # Repro: the state folder became read-only (permissions, a full or read-only volume) with a good reading in it.
+    # take_lock() lets the PermissionError of mkdir escape, so current() raises instead of giving the last good one.
+    store(env, NOW - 600, 33.0)
+    real_mkdir = Path.mkdir
+
+    def mkdir(self, *args, **kwargs):
+        if self.name == reader.lock_path(env).name:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert record is not None and record["seven_day"]["used_percentage"] == 33.0
+    assert note.startswith("last good reading")
+
+
+# ---------------------------------------------------------------------- the lock, raced on purpose
+
+
+def test_two_processes_taking_over_one_stale_lock_never_both_hold_it(env, monkeypatch):
+    # Repro: a lock left by a killed process; A and B both find it stale. B reads its age, then A removes it and
+    # takes a fresh one, then B removes A's fresh lock and takes its own: both run the CLI at once.
+    lock = reader.lock_path(env)
+    lock.mkdir(parents=True)
+    old = time.time() - reader.LOCK_STALE_S - 60
+    os.utime(lock, (old, old))
+    a_done, b_read = threading.Event(), threading.Event()
+    real_stat = Path.stat
+
+    def stat(self, *args, **kwargs):
+        found = real_stat(self, *args, **kwargs)
+        if self == lock and threading.current_thread().name == "B":
+            b_read.set()
+            a_done.wait(5)
+        return found
+
+    monkeypatch.setattr(Path, "stat", stat)
+    held = {}
+    b = threading.Thread(target=lambda: held.setdefault("B", reader.take_lock(lock)), name="B")
+    b.start()
+    assert b_read.wait(5)
+    held["A"] = reader.take_lock(lock)
+    a_done.set()
+    b.join(5)
+    assert not (held["A"] and held["B"]), "both processes hold the lock"
+
+
+def test_a_lock_dated_in_the_future_is_still_taken_over(env):
+    # Repro: a killed process left a lock whose time is ahead of this clock (the clock was set back, or the state
+    # folder sits on a share whose server clock runs ahead). Its age is negative, so it never counts as stale: every
+    # reading waits the full LOCK_STALE_S and then gives up, for ever.
+    lock = reader.lock_path(env)
+    lock.mkdir(parents=True)
+    ahead = time.time() + 3600
+    os.utime(lock, (ahead, ahead))
+    now = [NOW]
+
+    def sleep(seconds):
+        now[0] += seconds
+
+    record, note = reader.current(env, lambda: now[0], lambda folder: answer(9), sleep)
+    assert note == "fresh", note

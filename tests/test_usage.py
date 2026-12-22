@@ -278,3 +278,13 @@ def test_a_stream_with_two_usage_reports_fails_rather_than_keeping_the_last():
     text += json.dumps({"type": "assistant", "usage_report": report([limit("weekly_all", 90)])}) + "\n"
     with pytest.raises(usage.ShapeError):
         usage.parse_stream(text)
+
+
+@pytest.mark.parametrize("separator", [" ", " ", "\x85"])
+def test_a_line_separator_inside_the_init_line_does_not_split_the_stream(separator):
+    # Repro: the CLI writes one JSON object per "\n"-terminated line, and JSON.stringify leaves U+2028, U+2029 and
+    # U+0085 unescaped inside strings (a folder, plugin or tool name in the init line). str.splitlines() also breaks
+    # on them, so a valid stream fails as "line 1 of the /usage stream is not JSON".
+    init = json.dumps({"type": "system", "subtype": "init", "cwd": f"a{separator}b"}, ensure_ascii=False)
+    text = init + "\n" + stream(report([limit("weekly_all", 10)]))
+    assert usage.parse_stream(text)["report"]["rate_limits"]["limits"][0]["percent"] == 10
