@@ -270,8 +270,8 @@ Undoing it means `splitlines()`, the bare `fromisoformat()`, and the views' form
   inheritable (PEP 446), so a helper the CLI leaves behind never holds it.
 - **What a broken lock file does.** One that cannot be opened or locked (a folder in its place, no permission, a
   full disk) gives the reason at once, with the last good reading, on every reading; nothing waits on it.
-- **Leftovers.** `reading.lock` and `reading.lock.stale-<hex>` folders of earlier versions are removed when a reading
-  starts, matched by their exact names (a folder such as `reading.lockX` is left alone); an earlier version still running at that moment would at worst run the CLI once more.
+- **No migration of the folder lock.** The folder lock was never released, so nothing removes its `reading.lock`
+  folders (no migrations before the first release).
 - **After waiting**, the last good reading is chosen with the time read again, so a reading stored during the wait
   does not count as one from the future.
 

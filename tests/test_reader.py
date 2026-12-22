@@ -821,26 +821,6 @@ def test_a_reading_stored_while_waiting_for_the_lock_is_the_last_good_one(env):
 # ---------------------------------------------------------------------- the OS file lock, end to end
 
 
-def test_the_folder_lock_of_earlier_versions_is_removed(env):
-    folder = reader.state_dir(env)
-    (folder / "reading.lock").mkdir(parents=True)
-    (folder / "reading.lock" / "owner").write_text("abc 1", encoding="utf-8")
-    (folder / "reading.lock.stale-0123abcd").mkdir()
-    record, note = reader.current(env, lambda: NOW, lambda folder: answer(9))
-    assert note == "fresh", note
-    assert sorted(entry.name for entry in folder.iterdir() if entry.name.startswith("reading.lock")) == []
-
-
-@pytest.mark.parametrize("name", ["reading.lockX", "reading.lock.stale-", "reading.lock.stale-xyz", "reading.lock.bak"])
-def test_a_folder_named_only_like_the_old_lock_is_left_alone(env, name):
-    # Only `reading.lock` and `reading.lock.stale-<hex>` are leftovers of earlier versions; a folder whose name merely
-    # starts like them belongs to someone else.
-    folder = reader.state_dir(env)
-    (folder / name).mkdir(parents=True)
-    reader.current(env, lambda: NOW, lambda folder: answer(9))
-    assert (folder / name).is_dir()
-
-
 def test_two_readings_started_at_once_run_the_cli_once(env, claude):
     # Two real processes ask at the same time; the second waits for the first one's reading and reuses it.
     claude.answer(scoped_stream(), sleep=1.0)

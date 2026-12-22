@@ -17,8 +17,6 @@ import contextlib
 import functools
 import hashlib
 import os
-import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -42,9 +40,6 @@ BUDGET_S = 110
 # the kill of its tree are set aside, so that running the CLI after the wait still fits.
 LOCK_WAIT_S = BUDGET_S - usage.TIMEOUT_S - KILL_WAIT_S
 LOCK_PAUSE_S = 0.5
-# The folder lock of earlier versions, removed when found (decision D9).
-OLD_LOCK = "reading.lock"
-OLD_LOCK_NAME = re.compile(r"reading\.lock(?:\.stale-[0-9a-f]+)?\Z")
 # A /usage answer is a few kilobytes: past this much output, stdout and stderr together, the CLI is stopped and the
 # reading fails.
 OUTPUT_CAP_BYTES = 16 * 1024 * 1024
@@ -453,19 +448,6 @@ def newest(now, *records):
     return max(found, key=lambda record: (has_numbers(record, now), record["written_at"] <= now, record["written_at"]))
 
 
-def clear_old_locks(env):
-    """Remove what the folder lock of earlier versions left: `reading.lock` and its `reading.lock.stale-<hex>` copies,
-    by their exact names. Harmless when another process of an earlier version still runs: at worst it runs the CLI
-    once more."""
-    folder = state_dir(env)
-    try:
-        found = [entry for entry in folder.iterdir() if OLD_LOCK_NAME.match(entry.name) and entry.is_dir()]
-    except OSError:
-        return
-    for entry in found:
-        shutil.rmtree(entry, ignore_errors=True)
-
-
 def keep_failure(env, now, reason):
     """Record a failed reading, so that the readings of the next cache window give it instead of running the CLI
     again: a hung CLI then costs one time limit per window, not one per reading queued behind it."""
@@ -510,7 +492,6 @@ def current(env, clock=time.time, fetch=None, sleep=time.sleep, monotonic=time.m
     failed = just_failed(env, last, now)
     if failed:
         return failed
-    clear_old_locks(env)
     lock = FileLock(lock_path(env))
     # Another process is reading: its reading lands in the cache, which usage.reading() reuses once the lock is ours.
     try:
