@@ -148,7 +148,7 @@ def parse(path: Path, language: str) -> tuple[list[Section], list[str]]:
     """The page's sections in order, and the errors found while reading it."""
     name = f"{language}/{path.name}"
     if language not in TITLES:
-        return [], [f"{name}: no titles known for {language}: add them to TITLES in tools/changelog_check.py"]
+        return [], [f"{name}: no titles known for {language}: add them to TITLES in changelog_check.py"]
     text = path.read_text(encoding="utf-8")
     sections: list[Section] = []
     errors = check_front_matter(text, name, language)
