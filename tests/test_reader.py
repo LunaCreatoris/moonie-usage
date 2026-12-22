@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from pathlib import Path
@@ -286,3 +287,92 @@ def test_a_cli_that_prints_garbage_fails_loudly(env, claude):
     claude.answer("Welcome!\n" + scoped_stream())
     record, note = reader.current(env, lambda: NOW)
     assert record is None and note == "line 1 of the /usage stream is not JSON"
+
+
+# ------------------------------------------------------------------ the child process, broken on purpose
+
+# A fake claude that starts a grandchild of its own, then never answers: the grandchild beats a heartbeat file until
+# it is killed, or until a stop file appears (so a failing test does not leave it running for long).
+ORPHAN_FAKE = """
+import subprocess, sys, time
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+beat, stop = here / "heartbeat", here / "stop"
+loop = (
+    "import sys, time\\n"
+    "from pathlib import Path\\n"
+    "beat, stop = Path(sys.argv[1]), Path(sys.argv[2])\\n"
+    "for count in range(300):\\n"
+    "    if stop.exists():\\n"
+    "        break\\n"
+    "    beat.write_text(str(count))\\n"
+    "    time.sleep(0.1)\\n"
+)
+subprocess.Popen(
+    [sys.executable, "-c", loop, str(beat), str(stop)],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+)
+time.sleep(30)
+"""
+
+
+def test_a_timed_out_cli_leaves_no_process_of_its_own_behind(env, claude, tmp_path):
+    # Repro: a claude that hangs past the time limit after starting a helper process (Claude Code starts several).
+    # The reader kills only the claude it started: the helper keeps running, once per timed-out reading.
+    (claude.folder / "fake_claude.py").write_text(ORPHAN_FAKE, encoding="utf-8")
+    beat = claude.folder / "heartbeat"
+    try:
+        with pytest.raises(RuntimeError, match="gave no answer"):
+            reader.run_cli(tmp_path / "work", env, timeout=1.5)
+        time.sleep(0.5)
+        before = beat.read_text(encoding="utf-8") if beat.exists() else None
+        time.sleep(1.0)
+        after = beat.read_text(encoding="utf-8") if beat.exists() else None
+        assert before == after, "a process started by the timed-out claude is still running"
+    finally:
+        (claude.folder / "stop").write_text("", encoding="utf-8")
+
+
+def test_a_claude_found_through_a_relative_path_entry_still_starts(env, claude, tmp_path, monkeypatch):
+    # Repro: PATH=bin, with bin/claude under the current folder. shutil.which finds `bin/claude`, a relative path,
+    # then the CLI is started with cwd = the state folder, where `bin/claude` does not exist.
+    claude.answer(scoped_stream())
+    monkeypatch.chdir(tmp_path)
+    env["PATH"] = claude.folder.name
+    record, note = reader.current(env, lambda: NOW)
+    assert note == "fresh", note
+
+
+ENV_FAKE = """
+import json, os, sys
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+seen = {"cwd": os.getcwd(), "config": os.environ.get("CLAUDE_CONFIG_DIR")}
+(here / "seen.json").write_text(json.dumps(seen), encoding="utf-8")
+sys.stdout.write((here / "answer.txt").read_text(encoding="utf-8"))
+"""
+
+
+def test_a_relative_claude_config_dir_still_names_the_same_folder_for_the_cli(env, claude, tmp_path, monkeypatch):
+    # Repro: CLAUDE_CONFIG_DIR=config (relative), run from tmp_path. The child gets it as is, but runs in the state
+    # folder, so it reads its login from <state folder>/config: another login, or none.
+    (claude.folder / "fake_claude.py").write_text(ENV_FAKE, encoding="utf-8")
+    (claude.folder / "answer.txt").write_text(scoped_stream(), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "config").mkdir()
+    env["CLAUDE_CONFIG_DIR"] = "config"
+    reader.current(env, lambda: NOW)
+    seen = json.loads((claude.folder / "seen.json").read_text(encoding="utf-8"))
+    assert seen["config"] is not None
+    assert (Path(seen["cwd"]) / seen["config"]).resolve() == (tmp_path / "config").resolve()
+
+
+def test_a_cli_that_exits_zero_with_only_an_error_on_stderr_says_that_error(env, claude):
+    # Repro: claude exits 0, prints nothing on stdout and its reason on stderr. The note blames the login type and
+    # drops the CLI's own message.
+    claude.answer("", code=0, stderr="Error: the settings could not be loaded\n")
+    record, note = reader.current(env, lambda: NOW)
+    assert record is None
+    assert "the settings could not be loaded" in note

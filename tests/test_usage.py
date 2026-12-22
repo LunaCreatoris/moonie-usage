@@ -257,3 +257,13 @@ def test_a_record_survives_a_round_trip_through_its_file(tmp_path):
     path = tmp_path / "usage.json"
     usage.write_atomic(path, record)
     assert usage.read(path) == json.loads(json.dumps(record))
+
+
+@pytest.mark.parametrize("separator", [" ", " ", "\x85"])
+def test_a_line_separator_inside_a_json_string_does_not_split_the_line(separator):
+    # Repro: the CLI writes one JSON object per "\n"-terminated line, and JSON.stringify leaves U+2028, U+2029 and
+    # U+0085 unescaped inside strings (a folder, plugin or tool name in the init line). str.splitlines() also breaks
+    # on them, so a valid stream fails as "line 1 of the /usage stream is not JSON".
+    init = json.dumps({"type": "system", "subtype": "init", "cwd": f"a{separator}b"}, ensure_ascii=False)
+    text = init + "\n" + stream(report([limit("weekly_all", 10)]))
+    assert usage.parse_stream(text)["report"]["rate_limits"]["limits"][0]["percent"] == 10
