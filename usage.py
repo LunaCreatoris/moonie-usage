@@ -291,20 +291,27 @@ def young(record: dict | None, now: float, env: dict[str, str]) -> bool:
     return 0 <= now - written <= levels(env)["MOONIE_USAGE_CACHE"]
 
 
-def reading(env: dict[str, str], now: float, fetch) -> tuple[dict | None, str]:
-    """(record, note): a cached reading younger than the cache window, else a fresh one."""
+def reading(env: dict[str, str], clock, fetch) -> tuple[dict | None, str]:
+    """(record, note): a cached reading younger than the cache window, else a fresh one.
+
+    A fresh reading is dated when the CLI's answer came back, not when it was asked for. One that cannot be stored
+    (a full or read-only disk) is still given, with a note.
+    """
     path = usage_file(env)
     cached = read(path)
-    if young(cached, now, env):
+    if young(cached, clock(), env):
         return cached, "cached"
     try:
         answer = fetch(path.parent)
-        record = record_from_report(answer["report"], now)
+        record = record_from_report(answer["report"], clock())
     except RuntimeError as error:
         return None, str(error)
-    write_atomic(path, record)
     cost = answer.get("cost")
     note = "fresh" if cost in (0, None) else f"fresh, but the reading cost {cost} USD (expected 0)"
+    try:
+        write_atomic(path, record)
+    except OSError as error:
+        note += f", but it could not be stored ({error.strerror or type(error).__name__})"
     return record, note
 
 

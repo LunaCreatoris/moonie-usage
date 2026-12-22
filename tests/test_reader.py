@@ -487,3 +487,65 @@ def test_a_lock_dated_in_the_future_is_still_taken_over(env):
 
     record, note = reader.current(env, lambda: now[0], lambda folder: answer(9), sleep)
     assert note == "fresh", note
+
+
+# ---------------------------------------------------------------------- fixes the breakers could not reach
+
+
+CHILD_ENV_FAKE = """
+import json, os, sys
+from pathlib import Path
+
+here = Path(__file__).resolve().parent
+names = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "KEPT")
+(here / "seen.json").write_text(json.dumps({name: os.environ.get(name) for name in names}), encoding="utf-8")
+sys.stdout.write((here / "answer.txt").read_text(encoding="utf-8"))
+"""
+
+
+def test_the_cli_runs_without_the_variables_that_would_skip_the_claude_ai_login(env, claude):
+    (claude.folder / "fake_claude.py").write_text(CHILD_ENV_FAKE, encoding="utf-8")
+    (claude.folder / "answer.txt").write_text(scoped_stream(), encoding="utf-8")
+    env.update(ANTHROPIC_API_KEY="k", ANTHROPIC_AUTH_TOKEN="t", CLAUDECODE="1", CLAUDE_CODE_ENTRYPOINT="cli", KEPT="1")
+    record, note = reader.current(env, lambda: NOW)
+    assert note == "fresh", note
+    seen = json.loads((claude.folder / "seen.json").read_text(encoding="utf-8"))
+    assert seen == {
+        "ANTHROPIC_API_KEY": None,
+        "ANTHROPIC_AUTH_TOKEN": None,
+        "CLAUDECODE": None,
+        "CLAUDE_CODE_ENTRYPOINT": None,
+        "KEPT": "1",
+    }
+    # The caller's own environment keeps them.
+    assert env["ANTHROPIC_API_KEY"] == "k"
+
+
+def test_a_claude_in_the_current_folder_but_not_on_the_path_is_not_run(env, claude, tmp_path, monkeypatch):
+    # Windows searches the current folder before the PATH; the reader never does.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    monkeypatch.chdir(claude.folder)
+    env["PATH"] = os.pathsep.join(["", str(empty)])
+    assert reader.find_claude(env) is None
+
+
+def test_a_reading_is_dated_when_the_answer_came_back(env):
+    now = [NOW]
+
+    def slow(folder):
+        now[0] += 30
+        return answer(41)
+
+    record, note = reader.current(env, lambda: now[0], slow)
+    assert note == "fresh" and record["written_at"] == int(NOW + 30)
+
+
+def test_a_lock_is_only_released_by_the_one_that_took_it(env):
+    lock = reader.lock_path(env)
+    token = reader.take_lock(lock)
+    assert token
+    reader.release_lock(lock, "someone else")
+    assert lock.is_dir()
+    reader.release_lock(lock, token)
+    assert not lock.exists()

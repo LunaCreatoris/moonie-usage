@@ -101,6 +101,43 @@ in older scoped figures. When a CLI reading fails, the newest good reading of ei
 the time the status line last ran, not the time of the figures, which Claude Code updates with each response.
 Undoing it means deleting `statusline.py` and its test, and the status-line branch of `reader.current`.
 
+## D7. The CLI child process, the reading lock and the state folder fail safe (2026-12-22)
+
+- **The whole process tree goes on a timeout.** Claude Code starts helpers of its own; killing only the `claude` it
+  started left them running, once per timed-out reading. The CLI is started in a new session on POSIX
+  (`start_new_session`, killed with `killpg`) and in a new process group on Windows (`CREATE_NEW_PROCESS_GROUP`,
+  killed with `taskkill /T /F`). This is the plugin's one OS-specific part, by nature (process groups differ per OS):
+  it sits in `TREE_OPTIONS` and `kill_tree()` of `reader.py`, one implementation per OS, and the test of it runs on
+  each OS (`taskkill` ships with every Windows). The output goes to temporary files in the state folder rather than
+  pipes, so that a helper holding an inherited pipe cannot keep the reader waiting.
+- **`claude` is an absolute path, found on the PATH's entries only.** Each entry is made absolute, an empty entry is
+  skipped, and the current folder is never searched (Windows' `shutil.which` searches it first): the CLI runs in the
+  state folder, where a relative path names nothing, and a `claude` dropped in the current folder must not run.
+- **A relative `CLAUDE_CONFIG_DIR` is made absolute** before it names the state folder and before it reaches the
+  CLI, which runs in another folder. An absolute one is kept as written, so existing state folders keep their name.
+- **The CLI's environment drops `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDECODE`,
+  `CLAUDE_CODE_ENTRYPOINT`, `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` and `CLAUDE_CODE_USE_FOUNDRY`**, in
+  the child only. With a key, a token or a cloud provider set, the CLI signs in with that and `/usage` has no plan to
+  show; the two session markers would have it believe it runs nested inside the caller's session.
+  `CLAUDE_CODE_OAUTH_TOKEN` stays: it is a claude.ai login, the only one some machines have.
+- **A CLI that exits 0 with only an error on stderr** reports that error (trimmed, 200 characters), not the login
+  hint.
+- **Writes that fail do not lose the reading.** A fresh reading that cannot be stored is still given, its note says
+  so; the status line still prints its line; a state folder where the lock cannot be made gives the last good
+  reading, with the reason.
+- **The lock holds an owner file** (a token and the time it was taken), and only its owner removes it. A stale lock
+  (older than `LOCK_STALE_S`, or dated more than `LOCK_AHEAD_S` ahead, as a clock set back leaves it) is taken over by
+  renaming it to a name of its own, which only one process can do, then checking that what was renamed is still
+  stale; a lock another process took over in between is put back. A lock without an owner file (one being made, or
+  an older one) is dated by its folder. Left open: a third process making a fresh lock in the microseconds a lock is
+  out and being put back; that needs three readings at once on a lock already stale.
+- **Readings are dated when the answer came back**, so "N s old" counts from then, not from when the CLI started.
+  A reading dated in the future (clock skew, a corrupted file) is the last good one only when there is no other, and
+  its age shows as 0, never negative.
+
+Undoing it means going back to `subprocess.run` with pipes, `shutil.which`, the caller's environment as is, and the
+bare `mkdir` lock of D5.
+
 ## D8. Odd values in a report, the status line or the cache never take a view down (2026-12-22)
 
 - **The stream is split on `"\n"` only** (a trailing `"\r"` dropped): JSON leaves U+2028, U+2029 and U+0085 raw in
