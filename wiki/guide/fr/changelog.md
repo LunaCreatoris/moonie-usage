@@ -27,6 +27,24 @@ l'époque.
   l'anglais : choisissez-la de nouveau avec `/moonie-usage:config --lang=<locale>`. L'ancien dossier `luna-usage` peut
   être supprimé.
 
+### Nouveautés {#unreleased-new}
+
+- **La lecture n'a plus besoin de Node.js, de npm ni de l'Agent SDK** : elle lance votre propre Claude Code ; le
+  plugin n'installe donc plus rien de plus, et la lecture ne prend que quelques secondes. Vous pouvez désinstaller
+  Node.js si rien d'autre ne l'utilise. La vue n'affiche plus le nom de votre forfait, que ce mode de lecture ne
+  fournit pas.
+- **Les limites hebdomadaires propres à un modèle sont affichées**, chacune désignée par le nom de son modèle, ainsi
+  que votre usage supplémentaire quand il est activé.
+- **Le plugin peut servir de ligne d'état** : il affiche une ligne d'usage courte sous votre prompt, et la vue de
+  l'usage réutilise ces chiffres tant qu'ils sont récents. Ajoutez-la vous-même à vos réglages, comme l'indique le
+  guide.
+- La vue indique d'où provient sa lecture : `/usage` ou la ligne d'état.
+
+### Corrections {#unreleased-fixed}
+
+- Un rapport d'usage présenté sous une forme que le plugin n'attend pas est signalé comme tel, au lieu d'être lu comme
+  un chiffre erroné.
+
 ## 0.7.2 - 2026-11-19 {#v0-7-2}
 
 ### Corrections {#v0-7-2-fixed}

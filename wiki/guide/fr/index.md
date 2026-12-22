@@ -8,7 +8,8 @@ order: 50
 ## Ce que fait Moonie-Usage {#what-usage-does}
 
 Moonie-Usage est un plugin pour Claude Code. Il indique quelle part de votre forfait vous avez utilisée : la fenêtre
-hebdomadaire, et la fenêtre de cinq heures quand votre forfait en a une, chacune avec son heure de remise à zéro.
+hebdomadaire, la fenêtre de cinq heures quand votre forfait en a une, et chaque limite hebdomadaire propre à un
+modèle, chacune avec son heure de remise à zéro.
 Claude, et tout agent qu'il lance, peut aussi la lire : un long travail peut ainsi vérifier l'usage avant de lancer
 une tâche lourde.
 
@@ -16,19 +17,17 @@ une tâche lourde.
   qu'il convient de faire de la lecture dépend de vous, ou des consignes que vous donnez à Claude.
 - **Aucun jeton dépensé** : la lecture lance la commande `/usage` de Claude Code, une commande locale qui n'adresse
   aucune requête au modèle.
-- **Aucun identifiant manipulé** : le plugin utilise la connexion dont Claude Code dispose déjà, et ne lit, ne copie
-  ni ne conserve jamais de mot de passe ou de jeton.
+- **Aucun identifiant manipulé** : le plugin lance votre propre Claude Code, connecté comme il l'est déjà, et ne lit,
+  ne copie ni ne conserve jamais de mot de passe ou de jeton.
 
 ## Installation {#install}
 
-Il vous faut Claude Code, Python 3.10 ou plus récent, et Node.js avec npm.
+Il vous faut Claude Code, connecté avec votre compte claude.ai et accessible sous le nom `claude` depuis votre
+terminal, ainsi que Python 3.10 ou plus récent. Rien d'autre n'est installé.
 
 1. Ajoutez la marketplace du plugin, depuis un clone de son dépôt (son dossier) ou depuis son URL git :
    `claude plugin marketplace add <chemin-ou-url-git>`
 2. Installez le plugin : `claude plugin install moonie-usage@moonie-usage`
-
-Lorsqu'il met le plugin en cache, Claude Code installe l'Agent SDK nécessaire à la lecture (environ 300 Mo pour chaque
-version installée). En cas d'échec, la lecture indique `unknown` et en donne la raison.
 
 Pour mettre à jour : `claude plugin marketplace update moonie-usage`, puis
 `claude plugin update moonie-usage@moonie-usage`. Pour le désactiver : `claude plugin disable moonie-usage@moonie-usage`.
@@ -38,18 +37,24 @@ Vous utilisez une version antérieure à 1.0.0, quand le plugin portait un autre
 
 ## Lire l'usage {#reading}
 
-Saisissez `/moonie-usage:usage`, ou demandez à Claude de lire l'usage. La vue affiche :
+Saisissez `/moonie-usage:usage`, ou demandez à Claude de lire l'usage. La vue affiche une barre de progression et
+l'heure de remise à zéro, à votre heure locale, pour chaque limite de votre forfait, dans l'ordre où Claude Code les
+donne :
 
-- le nom de votre forfait, par exemple `Claude Ultra` ;
-- une barre de progression et l'heure de remise à zéro de la semaine ;
-- les mêmes informations pour la fenêtre de cinq heures, quand votre forfait en a une.
+- la fenêtre de cinq heures, quand votre forfait en a une ;
+- la semaine ;
+- chaque limite hebdomadaire propre à un modèle, désignée par son nom, par exemple `Week (Fable)` ;
+- votre usage supplémentaire, quand il est activé.
 
-Une barre passe au jaune à 70 % et au rouge à 95 %. Ce n'est qu'une couleur : rien n'est bloqué.
+La dernière ligne indique d'où provient la lecture : `/usage`, ou la ligne d'état (voir plus bas). Une barre passe au jaune à 70 % et au rouge à 95 %. Ce n'est qu'une couleur : rien n'est bloqué.
 
 - Une lecture de moins d'une minute est réutilisée : plusieurs agents qui la demandent à la suite ne déclenchent
-  qu'une seule lecture. Une lecture plus ancienne est d'abord renouvelée, ce qui peut prendre jusqu'à une minute.
+  qu'une seule lecture. Une lecture plus ancienne est d'abord renouvelée, ce qui prend quelques secondes.
 - Lorsqu'un renouvellement échoue, la vue donne la dernière bonne lecture, avec son âge et la raison. S'il n'y en a
-  aucune, elle indique `unknown` et en donne la raison.
+  aucune, elle indique `unknown` et en donne la raison : par exemple, Claude Code est introuvable, ou il n'est pas
+  connecté avec un compte claude.ai qui affiche le forfait.
+- Si Claude Code présente un jour l'usage sous une forme que cette version n'attend pas, la vue le signale au lieu
+  d'afficher un chiffre erroné.
 - Avec un Python antérieur à 3.10, la vue indique `unknown` avec cette raison au lieu d'échouer.
 
 ### Langue {#language}
@@ -58,6 +63,26 @@ Une barre passe au jaune à 70 % et au rouge à 95 %. Ce n'est qu'une couleur : 
 sa locale (par exemple `zh_TW`) ou par son nom court (par exemple `fr`). `/moonie-usage:config` seul affiche le choix
 actuel.
 
+### Ligne d'état {#status-line}
+
+Si vous le souhaitez, le plugin peut aussi servir de ligne d'état à Claude Code. Il affiche alors sous votre prompt une
+ligne courte, par exemple `5h 23% · 7d 41%`, et la vue de l'usage réutilise ces chiffres tant qu'ils sont récents, au
+lieu de lire de nouveau. La ligne d'état ne porte ni les limites propres à un modèle ni l'usage supplémentaire : la vue
+ne les affiche qu'à partir d'une lecture de `/usage`.
+
+Le plugin ne modifie jamais vos réglages. Pour activer cette ligne, ajoutez vous-même ces lignes au `settings.json` de
+votre configuration de Claude Code, avec le dossier où vous avez cloné le plugin (sous Windows, écrivez `py -3` à la
+place de `python3`). Elles remplacent toute ligne d'état que vous avez déjà :
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "python3 <clone>/statusline.py"
+  }
+}
+```
+
 ## Réglages {#settings}
 
 Variables d'environnement, par exemple dans le bloc `env` de vos réglages de Claude Code :
@@ -65,17 +90,24 @@ Variables d'environnement, par exemple dans le bloc `env` de vos réglages de Cl
 | Variable | Valeur par défaut | Signification |
 |---|---|---|
 | `MOONIE_USAGE_CACHE` | `60` | durée, en secondes, pendant laquelle une lecture est réutilisée avant d'être renouvelée |
-| `MOONIE_USAGE_STATE_DIR` | le dossier de cache utilisateur de la plateforme, puis `moonie-usage` | l'endroit où le plugin conserve sa lecture et ses options, dans un sous-dossier par dossier de configuration de Claude Code |
+| `MOONIE_USAGE_STATE_DIR` | le dossier de cache utilisateur de la plateforme, puis `moonie-usage` | l'endroit où le plugin conserve ses lectures et ses options, dans un sous-dossier par dossier de configuration de Claude Code |
 | `MOONIE_USAGE_FILE` | `usage.json` dans le dossier d'état | la lecture mise en cache |
 
 ## Usage personnel uniquement {#personal-use}
 
-La documentation de l'Agent SDK de Claude indique que, sauf accord préalable, Anthropic n'autorise pas les
-développeurs tiers à proposer la connexion à claude.ai ou ses limites d'usage dans leurs produits. Moonie-Usage lit
-votre propre usage, pour vous-même : ne le proposez pas à d'autres comme fonctionnalité d'un produit.
+Moonie-Usage lance votre propre Claude Code, non modifié, connecté avec votre propre compte, et lit le rapport d'usage
+et les chiffres de la ligne d'état documentés par Anthropic. Il n'adresse aucune requête au modèle et ne manipule
+jamais de mot de passe ni de jeton.
+
+La [page juridique et de conformité](https://code.claude.com/docs/en/legal-and-compliance) d'Anthropic n'autorise pas
+les développeurs à proposer la connexion à claude.ai dans leurs propres applications ni à manipuler des identifiants
+claude.ai, et ajoute : "Nor does it prevent an end user from signing in to the unmodified Claude Code binary with
+their own Claude subscription" (« Cela n'empêche pas non plus un utilisateur final de se connecter au binaire non
+modifié de Claude Code avec son propre abonnement Claude »). Aucun texte d'Anthropic ne traite des outils de suivi de
+l'usage en lecture seule comme celui-ci. Utilisez-le pour vous-même, et ne le proposez pas à d'autres comme
+fonctionnalité d'un produit.
 
 ## Bon à savoir {#good-to-know}
 
-- Chaque nouvelle version installe environ 300 Mo ; la version du plugin est donc épinglée : `claude plugin update`
-  n'apporte une nouvelle version que lorsque son numéro change.
+- La version du plugin est épinglée : `claude plugin update` n'apporte une nouvelle version que lorsque son numéro change.
 - Ce qui a changé dans chaque version, et ce qu'il faut faire en mettant à jour : [Journal des versions](changelog.md).
