@@ -933,3 +933,19 @@ def test_a_reading_that_ends_while_the_cli_runs_leaves_no_cli_behind(env, claude
                 process.kill()
                 process.wait()
 
+
+# ---------------------------------------------------------------------- round 3: which reading is the last good one
+
+
+@pytest.mark.parametrize("bad", [50_000.0, -5.0], ids=["above MAX_PERCENT", "negative"])
+def test_a_reading_whose_percents_no_view_shows_does_not_hide_an_older_good_one(env, bad):
+    # Repro: has_numbers() takes any finite percent as a number, while usage.live(), which both views use, shows a
+    # percent out of 0..MAX_PERCENT as unknown. A cached reading holding only such a percent (a corrupted cache,
+    # D8) is newer, so newest() picks it over an older status-line reading with real numbers: the "last good
+    # reading" shows every window as unknown, which D7 says never happens.
+    feed(env, NOW - 600, week=41.0)
+    store(env, NOW - 120, bad)
+    record, note = reader.current(env, lambda: NOW, failing)
+    assert note.startswith("last good reading"), note
+    assert reader.usage.live(record.get("seven_day"), NOW) is not None, record
+    assert record["seven_day"]["used_percentage"] == 41.0, record
