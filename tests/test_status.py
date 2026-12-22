@@ -467,3 +467,27 @@ def test_an_unknown_kind_that_is_only_invisible_characters_is_not_listed_as_an_e
     for lines in (markdown(env), run(env)):
         listed = [line for line in lines if "does not know" in line]
         assert not any(line.rstrip().endswith(("()", ":")) for line in listed), listed
+
+
+# ---------------------------------------------------------------------- round 3: text from the server in the notes
+
+
+def test_a_cost_that_is_not_a_number_is_not_quoted_whole_in_the_note(env):
+    # Repro: the result line's total_cost_usd is quoted raw in the note ("fresh, but the reading cost {cost} USD"),
+    # with no check and no length cut, unlike the other server text quoted in notes (40 and 200 characters, D8). A
+    # stream whose cost is a 100 000-character string puts all of it in the markdown view the skill repeats
+    # verbatim into the conversation.
+    def costly(folder):
+        return {"report": report([limit("weekly_all", 10)]), "cost": "9" * 100_000}
+
+    for argv in (["--markdown"], []):
+        lines = run(env, argv, fetch=costly)
+        assert max(map(len, lines)) < 1000, max(map(len, lines))
+
+
+def test_an_html_entity_in_a_scope_name_shows_as_itself_in_the_markdown_view(env):
+    # Repro: escape() leaves "&" as it is, so a display_name "AT&amp;T" is rendered by markdown (CommonMark decodes
+    # entity references in text) as "AT&T": the name does not show as itself, which D8 promises for every name.
+    usage_record(env, [limit("weekly_all", 10), limit("weekly_scoped", 5, scope=model_scope("AT&amp;T"))])
+    row = next(line for line in markdown(env) if "(AT" in line)
+    assert "&amp;" not in row.replace("\\&amp;", ""), row
