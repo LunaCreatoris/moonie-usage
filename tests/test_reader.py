@@ -1392,3 +1392,32 @@ def test_a_cli_that_outlives_its_kill_is_stopped_once_within_the_budget(env, cla
         for process in killed:
             real_kill(process)
             process.wait(10)
+
+
+# ---------------------------------------------------------------------- round 6: Ctrl-C while the CLI starts
+
+
+def test_a_ctrl_c_while_the_cli_starts_still_kills_it(env, claude, tmp_path, monkeypatch):
+    # Repro: round 5 made a stop signal landing inside Popen safe, but Ctrl-C (SIGINT) still raises wherever it lands.
+    # Python runs the SIGINT handler once fork and exec return, inside Popen (its read of the exec status pipe), so
+    # KeyboardInterrupt leaves Popen before `process` is bound: the `except BaseException` that stops the CLI is not
+    # entered yet, StopGuard has no process to kill, and Popen itself never kills a child it has started. The CLI, in
+    # a session of its own that the terminal's Ctrl-C never reaches, keeps running, a hung one for good.
+    (claude.folder / "fake_claude.py").write_text(BEAT_FAKE, encoding="utf-8")
+    beat = claude.folder / "heartbeat"
+    real_popen = subprocess.Popen
+
+    class InterruptedPopen(real_popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            # What the default SIGINT handler does once Popen's own code runs again after the fork.
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(reader.subprocess, "Popen", InterruptedPopen)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            reader.run_cli(tmp_path / "work", env, timeout=20)
+        time.sleep(2.0)
+        assert not beating(beat), "the claude CLI still runs after a Ctrl-C landed while it started"
+    finally:
+        (claude.folder / "stop").write_text("", encoding="utf-8")
