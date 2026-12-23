@@ -123,3 +123,10 @@ fonctionnalité d'un produit.
 - La version du plugin est épinglée : `claude plugin update` n'apporte une nouvelle version que lorsque son numéro
   change.
 - Ce qui a changé dans chaque version, et ce qu'il faut faire en mettant à jour : [Journal des versions](changelog.md).
+
+## Crédits {#credits}
+
+La marque Moonie-Usage inclut le logo Claude, marque déposée d'Anthropic, PBC, utilisé uniquement pour indiquer avec
+quel outil le plugin fonctionne ; il n'est pas couvert par la licence du plugin. Moonie-Usage est un projet
+indépendant, non affilié à Anthropic et non approuvé par celle-ci. « Claude » et « Claude Code » sont des marques
+d'Anthropic, PBC.
