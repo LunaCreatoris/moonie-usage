@@ -47,6 +47,9 @@ is not drawn or approximated here. `claude plugin validate` warns about a missin
 2048 px); that warning is accepted, since the marks are SVG only, until the user decides otherwise. The guide has no
 `github` key in its front matter: the repository has no public remote.
 
+The user provided the mark on 2026-12-23; it is committed as given. It includes the Claude logo, which belongs to
+Anthropic, so the README and the guide credit it and say it is not covered by the repository's licence.
+
 ## D5. The reading runs the user's own claude CLI, not the Agent SDK or the OAuth endpoint (2026-12-22)
 
 The reading used to run `/usage` through the TypeScript Agent SDK, installed by Claude Code when it cached the plugin
