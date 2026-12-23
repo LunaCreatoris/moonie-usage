@@ -303,3 +303,27 @@ Undoing it means `splitlines()`, the bare `fromisoformat()`, and the views' form
   does not count as one from the future.
 
 Undoing it means going back to the folder lock with its owner file and stale takeover of D7.
+
+## D10. GitHub Actions mirror `just ci`, with the pinned Claude Code CLI installed for validate (2026-12-23)
+
+- **What.** `.github/workflows/ci.yml` runs `just ci` on each push to `main`, each pull request, and when the release
+  workflow calls it, on `ubuntu-24.04-arm` (the CPU architecture of the Mac the code is written on). It installs only
+  what the recipes call: just 1.58.0, Python 3.13.14 with the pinned pytest and ruff (`just setup-test`), Node.js
+  24.24.0, and `@anthropic-ai/claude-code@2.1.332` from npm, the version the README says the plugin is tested with.
+  `.github/workflows/release.yml`, on a `vX.Y.Z` tag, checks that the tag's commit is on `main` and that the version
+  equals `.claude-plugin/plugin.json`'s, runs the gate, refuses a tag that already has a release, then opens the
+  release with `gh release create --verify-tag`: notes and links only (the site guide, the repository guide, the
+  changelog section, the README's install), no image and no file, as users install the plugin from the repository.
+  Actions are pinned by full commit, every job gets the least permissions, checkouts keep no credential and fetch the
+  whole history (the changelog check needs the tags), and the only job that can write runs no repository code.
+- **Why the CLI is installed.** `just validate` runs `claude plugin validate` and skips, with a reason, when `claude`
+  is not on the PATH, which suits a workstation without the CLI but would let the hosted gate pass with one check
+  missing. The CLI only reads the two manifests there: it needs no login and no secret, and the tests still use
+  their fake `claude`, never the real one. `MOONIE_USAGE_VALIDATE_REQUIRED=1`, set by the workflow, turns the skip
+  into a failure, so a broken install cannot hide behind it. Node.js and npm exist only on the runner: the plugin
+  itself still installs nothing. Auto-update and non-essential traffic are turned off for the gate's run.
+- **Bumping the CLI.** The version lives in `ci.yml`'s `CLAUDE_CODE_VERSION` and in the README's Install section;
+  both change together, after the plugin is tested with the new version.
+
+Undoing it means deleting `.github/workflows/`, the `MOONIE_USAGE_VALIDATE_REQUIRED` branch of `tasks.validate`
+with its tests, and the README's paragraph on the hosted CI.

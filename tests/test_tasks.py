@@ -39,6 +39,22 @@ def test_setup_test_installs_the_pinned_requirements(monkeypatch):
 
 
 def test_validate_skips_with_a_reason_when_claude_is_absent(monkeypatch, capsys):
+    monkeypatch.delenv(tasks.VALIDATE_REQUIRED, raising=False)
+    monkeypatch.setattr(tasks.shutil, "which", lambda name: None)
+    assert tasks.validate() == 0
+    assert "skipped" in capsys.readouterr().out
+
+
+def test_validate_fails_when_claude_is_absent_and_required(monkeypatch, capsys):
+    # The hosted CI installs the pinned CLI and sets the variable: a lost CLI must not turn the check into a skip.
+    monkeypatch.setenv(tasks.VALIDATE_REQUIRED, "1")
+    monkeypatch.setattr(tasks.shutil, "which", lambda name: None)
+    assert tasks.validate() == 1
+    assert "not on the PATH" in capsys.readouterr().err
+
+
+def test_validate_still_skips_when_the_variable_is_not_exactly_1(monkeypatch, capsys):
+    monkeypatch.setenv(tasks.VALIDATE_REQUIRED, "0")
     monkeypatch.setattr(tasks.shutil, "which", lambda name: None)
     assert tasks.validate() == 0
     assert "skipped" in capsys.readouterr().out

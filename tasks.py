@@ -5,6 +5,7 @@ Needs nothing outside this folder.
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -28,9 +29,16 @@ def lint() -> int:
     )
 
 
+# Set by the hosted CI, which installs the pinned CLI: there a missing `claude` fails the gate instead of skipping.
+VALIDATE_REQUIRED = "MOONIE_USAGE_VALIDATE_REQUIRED"
+
+
 def validate() -> int:
     claude = shutil.which("claude")
     if claude is None:
+        if os.environ.get(VALIDATE_REQUIRED) == "1":
+            print(f"validate: failed, `claude` is not on the PATH and {VALIDATE_REQUIRED} is 1", file=sys.stderr)
+            return 1
         print("validate: skipped, `claude` is not on the PATH")
         return 0
     # The repository root is both the plugin and its marketplace: one run checks the two manifests.

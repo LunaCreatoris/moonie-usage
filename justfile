@@ -31,7 +31,7 @@ lint:
 changelog-check:
     @tasks.py changelog-check
 
-# Check the plugin and its marketplace (both at the root) with `claude plugin validate`; skips with a reason when claude is absent
+# Check the plugin and its marketplace (both at the root) with `claude plugin validate`; skips with a reason when claude is absent, fails instead when MOONIE_USAGE_VALIDATE_REQUIRED=1
 validate:
     @tasks.py validate
 

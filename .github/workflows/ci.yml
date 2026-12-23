@@ -1,0 +1,51 @@
+# The merge gate on GitHub: `just ci`, the same command as on a workstation (tests, lint, changelog check, plugin
+# validation), on linux/arm64, the CPU architecture of the Mac the code is written on. The workflow only installs what
+# the recipes call: just, Python 3.13 with the pinned pytest and ruff (`just setup-test`), and the Claude Code CLI at
+# the version the plugin is tested with, for `claude plugin validate`. `claude plugin validate` reads the two
+# manifests only: it needs no login and no secret. MOONIE_USAGE_VALIDATE_REQUIRED makes `just validate` fail, instead
+# of skip, if the CLI is not on the PATH. The tests never call the real CLI: a fake one stands in. The release
+# workflow calls this one too, so a tag is published only once its commit passes the gate.
+# fetch-depth 0 brings the release tags: `just changelog-check` matches the guide's changelog against them.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # The Claude Code version the plugin is tested with (README, Install)
+  CLAUDE_CODE_VERSION: 2.1.332
+
+jobs:
+  ci:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
+        with:
+          just-version: 1.58.0
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.13.14
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.24.0
+          package-manager-cache: false
+      - name: Install the pinned Claude Code CLI
+        run: npm install --global --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+      - run: just setup-test
+      - run: just ci
+        env:
+          MOONIE_USAGE_VALIDATE_REQUIRED: "1"
+          # The CLI only validates files here: no update, no telemetry
+          DISABLE_AUTOUPDATER: "1"
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1"

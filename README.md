@@ -6,6 +6,10 @@ nothing.
 
 Personal use only: see [below](#personal-use-only).
 
+**Guide**: the user guide is on the site, in [English](https://moonie.lunacreatoris.fr/en/guides/usage/) and in
+[French](https://moonie.lunacreatoris.fr/fr/guides/usage/), and in this repository's wiki, in
+[English](wiki/guide/en/index.md) and in [French](wiki/guide/fr/index.md). This README is the technical reference.
+
 ## Install
 
 Needs Claude Code 2.1.332 or later (the version it is tested with), on the `PATH` as `claude` and signed in with a
@@ -142,6 +146,12 @@ it to others as a product feature.
 
 `just` lists the recipes: `just status`, `just setup-test` (pytest, ruff), `just test`, `just lint`,
 `just changelog-check`, `just validate`, `just ci`. The tests never call the real `claude`: a fake one stands in.
+
+On GitHub, `.github/workflows/ci.yml` runs `just ci` on each push to `main` and each pull request, on linux/arm64,
+with Python 3.13 and the Claude Code CLI 2.1.332 installed for `just validate`; there
+`MOONIE_USAGE_VALIDATE_REQUIRED=1` makes `just validate` fail instead of skip when `claude` is missing. A `vX.Y.Z`
+tag on `main` whose version is `plugin.json`'s runs that gate, then `.github/workflows/release.yml` opens the
+GitHub release.
 
 **Every change that ships bumps `version`** in `.claude-plugin/plugin.json` and gets its line in the guide's
 changelog ([English](wiki/guide/en/changelog.md), [French](wiki/guide/fr/changelog.md)): `just changelog-check`
