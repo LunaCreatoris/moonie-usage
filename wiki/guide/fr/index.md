@@ -1,7 +1,8 @@
 ---
 title: Moonie-Usage
 description: Moonie-Usage permet à Claude Code, et aux agents qu'il lance, de lire l'usage de votre forfait sans dépenser un seul jeton.
-status: Unreleased
+status: Version 1.0.0
+github: https://github.com/LunaCreatoris/moonie-usage
 order: 50
 ---
 
@@ -38,7 +39,7 @@ Pour mettre à jour : `claude plugin marketplace update moonie-usage`, puis
 `claude plugin disable moonie-usage@moonie-usage`.
 
 Vous utilisez une version antérieure à 1.0.0, quand le plugin portait un autre nom ? Le
-[journal des versions](changelog.md#unreleased-breaking) explique comment passer à celle-ci.
+[journal des versions](changelog.md#v1-0-0-breaking) explique comment passer à celle-ci.
 
 ## Lire l'usage {#reading}
 

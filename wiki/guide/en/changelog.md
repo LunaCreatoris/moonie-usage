@@ -8,14 +8,14 @@ Every version, newest first. Before you update, read the "Breaking" part of each
 what to do. Versions before 1.0.0 shipped under the plugin's former name, `usage-plugin`, so their lines use the
 command and setting names of that time.
 
-## Unreleased {#unreleased}
+## 1.0.0 - 2026-12-23 {#v1-0-0}
 
-### Breaking {#unreleased-breaking}
+### Breaking {#v1-0-0-breaking}
 
 - **The plugin is renamed Moonie-Usage and has its own marketplace.** To move to it: uninstall the old plugin
   (`claude plugin uninstall usage-plugin@lunas-toolbox`), add the new marketplace
-  (`claude plugin marketplace add <path-or-git-url>`, a clone of the repository or its git URL), then install
-  `claude plugin install moonie-usage@moonie-usage`. You can remove the old marketplace once nothing else uses it.
+  (`claude plugin marketplace add LunaCreatoris/moonie-usage`, or the path of a local clone), then install it
+  (`claude plugin install moonie-usage@moonie-usage`). You can remove the old marketplace once nothing else uses it.
 - **The commands are now `/moonie-usage:usage` and `/moonie-usage:config`**, in place of `/usage-plugin:usage` and
   `/usage-plugin:config`. Update any prompt, skill or note that names the old ones.
 - **The settings are now `MOONIE_USAGE_CACHE`, `MOONIE_USAGE_STATE_DIR` and `MOONIE_USAGE_FILE`.** Rename any
@@ -24,7 +24,7 @@ command and setting names of that time.
   reading after the update renews the usage, and your language choice is back to English: set it again with
   `/moonie-usage:config --lang=<locale>`. The old `luna-usage` folder can be deleted.
 
-### New {#unreleased-new}
+### New {#v1-0-0-new}
 
 - **The reading no longer needs Node.js, npm or the Agent SDK**: it runs your own Claude Code, so the plugin
   installs nothing more and takes a few seconds to read. You can uninstall Node.js if nothing else uses it. The view
@@ -35,7 +35,7 @@ command and setting names of that time.
   back on those figures when a reading fails and they are newer. Add it by hand to your settings, as the guide shows.
 - The view says where its reading comes from: `/usage` or the status line.
 
-### Fixed {#unreleased-fixed}
+### Fixed {#v1-0-0-fixed}
 
 - A usage report in a form the plugin does not expect is reported as such, rather than read as a wrong figure.
 

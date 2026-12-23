@@ -16,6 +16,12 @@ there. Undoing it means moving the folder back under a
 multi-plugin marketplace and restoring `--sparse` in the README and its test. Since D5, the reason given for staying
 local is the README's personal-use note rather than the Agent SDK terms.
 
+From 1.0.0 (2026-12-23) the repository is published on GitHub as `LunaCreatoris/moonie-usage`, and the install is
+`claude plugin marketplace add LunaCreatoris/moonie-usage` (a local clone's path still works). The local-only stage
+above is history: since D5 the reading needs no Agent SDK, and the README's personal-use note asks each user to read
+their own usage for themselves rather than keeping the code private. Undoing it means removing the GitHub repository
+and the GitHub install lines from the README and the guide.
+
 ## D2. Everything renamed to moonie-usage, settings to MOONIE_USAGE_* (2026-12-22)
 
 The plugin is renamed `moonie-usage` (commands `/moonie-usage:usage` and `/moonie-usage:config`), the settings
@@ -45,7 +51,8 @@ lines rewritten for users and sorted into Breaking, New and Fixed.
 The guide needs `wiki/guide/mark.svg`, a plain SVG byte copy of the plugin's Moonie mark, which the user provides. It
 is not drawn or approximated here. `claude plugin validate` warns about a missing plugin icon (a square PNG of 512 to
 2048 px); that warning is accepted, since the marks are SVG only, until the user decides otherwise. The guide has no
-`github` key in its front matter: the repository has no public remote.
+`github` key in its front matter: the repository has no public remote. Since 1.0.0 (2026-12-23) it has one, and
+the guide's front matter in every language gives `github: https://github.com/LunaCreatoris/moonie-usage` (D1).
 
 The user provided the mark on 2026-12-23; it is committed as given. It includes the Claude logo, which belongs to
 Anthropic, so the README and the guide credit it and say it is not covered by the repository's licence.

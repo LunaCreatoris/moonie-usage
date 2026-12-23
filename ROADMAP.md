@@ -4,9 +4,6 @@ What is deferred, and why. Each item says what it is and the reason it waits.
 
 ## Planned
 
-- **The 1.0.0 release**: tag `v1.0.0`, date the `Unreleased` section and set the guide's status to `Version 1.0.0`,
-  once the user validates the move to the new name.
-
 ### Minor
 
 - **Helpers of a CLI that answered, on Windows**: a job object would let them be stopped once the CLI exits; until

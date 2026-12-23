@@ -1,7 +1,8 @@
 ---
 title: Moonie-Usage
 description: Moonie-Usage lets Claude Code, and the agents it starts, read your plan's usage without spending a token.
-status: Unreleased
+status: Version 1.0.0
+github: https://github.com/LunaCreatoris/moonie-usage
 order: 50
 ---
 
@@ -36,7 +37,7 @@ To update: `claude plugin marketplace update moonie-usage`, then `claude plugin 
 To turn it off: `claude plugin disable moonie-usage@moonie-usage`.
 
 Using a version before 1.0.0, when the plugin had another name? The
-[changelog](changelog.md#unreleased-breaking) says how to move to this one.
+[changelog](changelog.md#v1-0-0-breaking) says how to move to this one.
 
 ## Reading the usage {#reading}
 

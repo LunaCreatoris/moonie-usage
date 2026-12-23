@@ -9,15 +9,15 @@ incompatibles » des versions que vous passez : elle dit exactement quoi faire. 
 publiées sous l'ancien nom du plugin, `usage-plugin` : leurs lignes reprennent les noms de commandes et de réglages de
 l'époque.
 
-## Pas encore publié {#unreleased}
+## 1.0.0 - 2026-12-23 {#v1-0-0}
 
-### Changements incompatibles {#unreleased-breaking}
+### Changements incompatibles {#v1-0-0-breaking}
 
 - **Le plugin s'appelle désormais Moonie-Usage et a sa propre marketplace.** Pour passer à la nouvelle version :
   désinstallez l'ancien plugin (`claude plugin uninstall usage-plugin@lunas-toolbox`), ajoutez la nouvelle
-  marketplace (`claude plugin marketplace add <chemin-ou-url-git>`, un clone du dépôt ou son URL git), puis installez
-  `claude plugin install moonie-usage@moonie-usage`. Vous pouvez retirer l'ancienne marketplace dès que plus rien ne
-  l'utilise.
+  marketplace (`claude plugin marketplace add LunaCreatoris/moonie-usage`, ou le chemin d'un clone local), puis
+  installez le plugin (`claude plugin install moonie-usage@moonie-usage`). Vous pouvez retirer l'ancienne marketplace
+  dès que plus rien ne l'utilise.
 - **Les commandes sont désormais `/moonie-usage:usage` et `/moonie-usage:config`**, à la place de
   `/usage-plugin:usage` et `/usage-plugin:config`. Mettez à jour les prompts, skills ou notes qui citent les anciennes.
 - **Les réglages s'appellent désormais `MOONIE_USAGE_CACHE`, `MOONIE_USAGE_STATE_DIR` et `MOONIE_USAGE_FILE`.**
@@ -27,7 +27,7 @@ l'époque.
   l'anglais : choisissez-la de nouveau avec `/moonie-usage:config --lang=<locale>`. L'ancien dossier `luna-usage` peut
   être supprimé.
 
-### Nouveautés {#unreleased-new}
+### Nouveautés {#v1-0-0-new}
 
 - **La lecture n'a plus besoin de Node.js, de npm ni de l'Agent SDK** : elle lance votre propre Claude Code ; le
   plugin n'installe donc plus rien de plus, et la lecture ne prend que quelques secondes. Vous pouvez désinstaller
@@ -40,7 +40,7 @@ l'époque.
   réglages, comme l'indique le guide.
 - La vue indique d'où provient sa lecture : `/usage` ou la ligne d'état.
 
-### Corrections {#unreleased-fixed}
+### Corrections {#v1-0-0-fixed}
 
 - Un rapport d'usage présenté sous une forme que le plugin n'attend pas est signalé comme tel, au lieu d'être lu comme
   un chiffre erroné.

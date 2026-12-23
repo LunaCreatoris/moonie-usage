@@ -88,10 +88,13 @@ def test_sections_older_than_the_oldest_tag_are_exempt(tmp_path):
 
 
 def test_the_real_guide_is_well_formed():
-    # The real tags are checked by `just changelog-check`; here, the repository is taken as never tagged yet
+    # The real tags are checked by `just changelog-check`; here, each dated section from 1.0.0 on (the first version
+    # released from this repository) is taken as tagged, so the test does not depend on the clone's tags
     sections, errors = changelog_check.parse(ROOT / "wiki" / "guide" / "en" / "changelog.md", "en")
     assert errors == []
-    assert check(ROOT / "wiki" / "guide", [], read_version(ROOT / ".claude-plugin" / "plugin.json")) == []
+    tags = [f"v{changelog_check.show(s.version)}" for s in sections if s.version is not None and s.version >= (1, 0, 0)]
+    assert tags, "the guide should date version 1.0.0 or a later one"
+    assert check(ROOT / "wiki" / "guide", tags, read_version(ROOT / ".claude-plugin" / "plugin.json")) == []
 
 
 def test_the_real_guide_has_the_french_changelog_too():
