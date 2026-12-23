@@ -115,3 +115,9 @@ as a product feature.
 
 - The plugin's version is pinned: `claude plugin update` only brings a new version once its number changes.
 - What changed in each version, and what to do when you update: [Changelog](changelog.md).
+
+## Credits {#credits}
+
+The Moonie-Usage mark includes the Claude logo, a trademark of Anthropic, PBC, used only to show which tool the plugin
+works with; it is not covered by the plugin's licence. Moonie-Usage is an independent project, not affiliated with or
+endorsed by Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic, PBC.

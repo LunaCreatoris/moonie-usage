@@ -154,3 +154,10 @@ however many commits were pushed.
 Moonie-Usage started as a plugin of a larger toolbox repository, and lives on its own since version 1.0.0. Licensed
 under the GNU Affero General Public License v3.0 only (`AGPL-3.0-only`), see [LICENSE](LICENSE). History: the
 [changelog](wiki/guide/en/changelog.md). Guide: [wiki](wiki/index.md).
+
+## Credits
+
+The guide's mark ([wiki/guide/mark.svg](wiki/guide/mark.svg)) includes the Claude logo, a trademark of Anthropic, PBC,
+used only to show which tool the plugin works with. The logo is not covered by this repository's licence:
+`AGPL-3.0-only` covers the code and the documentation. Moonie-Usage is an independent project, not affiliated with or
+endorsed by Anthropic. "Claude" and "Claude Code" are trademarks of Anthropic, PBC.
